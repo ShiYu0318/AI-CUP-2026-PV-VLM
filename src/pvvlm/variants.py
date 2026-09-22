@@ -9,7 +9,12 @@ builder 收 `(root, train_indices)`，回傳一個 `Pipeline`。
 from __future__ import annotations
 
 from .classify import ModuleClassifier
-from .detect_classic import fit_segment_params, fit_segmenter, fit_threshold
+from .detect_classic import (
+    fit_degenerate_ratio,
+    fit_segment_params,
+    fit_segmenter,
+    fit_threshold,
+)
 from .pipeline import (
     Pipeline,
     ReasonBank,
@@ -166,10 +171,26 @@ def _xseg_clf_L3(root, train_indices):
     )
 
 
+def _xseg_fit_clf_L3(root, train_indices):
+    """`xseg_clf_L3` ＋ 退化判定比例也在訓練折上擬合（原本是手選的 0.5）。"""
+    seg = _fit_segmenter_choice(root, train_indices)
+    ratio, _ = fit_degenerate_ratio(root, train_indices, seg)
+    clf, th = _fit_classifier(root, train_indices, seg)
+    return Pipeline(
+        segment=segment_fitted(seg),
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=ratio > 0,
+        degenerate_ratio=ratio,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "seg_clf_L3": _seg_clf_L3,
     "xseg_clf_L3": _xseg_clf_L3,
+    "xseg_fit_clf_L3": _xseg_fit_clf_L3,
     "grid_clf": _grid_clf,
     "grid_clf_L3": _grid_clf_L3,
     "classic_grid_fit": _classic_grid_fit,

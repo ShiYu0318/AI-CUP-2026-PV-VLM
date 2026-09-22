@@ -784,3 +784,52 @@ def detect_panels_lattice(image_path, threshold=DEFAULT_THRESHOLD, min_area=100,
                     (float(x + xx1), float(y + yy1)), (float(x + xx0), float(y + yy1)),
                 ])
     return out
+
+
+def fit_degenerate_ratio(root, indices, seg_params, grid=(0.0, 0.3, 0.5, 0.7, 0.9, 1.2),
+                         sample=50, seed=42):
+    """在**訓練折**上挑「EO 切分算不算退化」的判定比例。
+
+    退化判定是 `len(EO 片數) < ratio × len(IR 片數)`。
+    ratio=0 等於關掉跨模態提示、ratio 很大等於永遠套用——
+    實測永遠套用會把本來正確的影像弄壞（F 0.6936 → 0.6043，RESULTS.md §2.11），
+    所以這個值必須量，不能手選。
+    """
+    import random
+
+    from .dataset import image_path, load_split
+    from .scoring import match_one_image
+
+    idx = sorted(indices)
+    rng = random.Random(seed)
+    if len(idx) > sample:
+        idx = rng.sample(idx, sample)
+    S = load_split(root, idx, modality="EO")
+    gts = {i: [s.points for s in S[(i, "EO")].shapes] for i in idx}
+    n_ir = {
+        i: len(segment_with(seg_params["IR"], image_path(root, i, "IR"))) for i in idx
+    }
+    base = {i: segment_with(seg_params["EO"], image_path(root, i, "EO")) for i in idx}
+
+    best, best_s = 0.0, -1.0
+    for ratio in grid:
+        r_sum = p_sum = 0.0
+        n_gt = n_det = 0
+        for i in idx:
+            dets = base[i]
+            if ratio > 0 and n_ir[i] and len(dets) < ratio * n_ir[i]:
+                pr = dict(seg_params["EO"], target_count=n_ir[i])
+                hinted = segment_with(pr, image_path(root, i, "EO"))
+                if hinted:
+                    dets = hinted
+            _, rs, ps = match_one_image(gts[i], dets)
+            r_sum += rs
+            p_sum += ps
+            n_gt += len(gts[i])
+            n_det += len(dets)
+        r = r_sum / n_gt if n_gt else 0.0
+        p = p_sum / n_det if n_det else 0.0
+        s = 2 * p * r / (p + r) if (p + r) > 0 else 0.0
+        if s > best_s:
+            best, best_s = ratio, s
+    return best, best_s

@@ -1,0 +1,112 @@
+import numpy as np
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+
+from pvvlm.detect_classic import (  # noqa: E402
+    MODULE_ASPECT,
+    SEGMENTERS,
+    _best_lattice,
+    _grad_cuts,
+    _unit_size,
+    components_to_quads,
+    foreground_mask,
+    quad_from_contour,
+    split_uniform,
+)
+from pvvlm.geometry import area, iou  # noqa: E402
+
+
+def test_foreground_mask_splits_on_the_threshold():
+    g = np.array([[0, 5, 20, 200]], dtype=np.uint8)
+    m = foreground_mask(g, threshold=12, open_ksize=0)
+    assert m.tolist() == [[0, 0, 1, 1]]
+
+
+def test_components_to_quads_finds_two_separated_blocks():
+    g = np.zeros((40, 80), np.uint8)
+    g[10:30, 5:35] = 200
+    g[10:30, 45:75] = 200
+    quads = components_to_quads(foreground_mask(g, 12), min_area=50)
+    assert len(quads) == 2
+    for q in quads:
+        assert 500 < area(q) < 700  # 30x20 = 600
+
+
+def test_quad_from_contour_returns_four_points():
+    g = np.zeros((30, 30), np.uint8)
+    g[5:25, 5:25] = 255
+    cnts, _ = cv2.findContours(foreground_mask(g, 12), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    q = quad_from_contour(cnts[0])
+    assert len(q) == 4
+
+
+def test_unit_size_uses_a_low_quantile_so_merges_do_not_inflate_it():
+    """黏連的連通區是大的那一邊，中位數會被它們拉高。"""
+    boxes = [(0, 0, 10, 6)] * 8 + [(0, 0, 90, 54)] * 2  # 8 片單片 + 2 塊黏連
+    w, h = _unit_size(boxes, q=0.35)
+    assert w == 10 and h == 6
+
+
+def test_unit_size_degenerates_when_everything_is_one_component():
+    """整張圖只有一個連通區時，估計器會拿它自己當單片——這正是 §2.9 的缺陷。"""
+    w, h = _unit_size([(0, 0, 1556, 1080)], q=0.35)
+    assert (w, h) == (1556.0, 1080.0)
+
+
+def test_unit_size_handles_no_boxes():
+    assert _unit_size([]) is None
+
+
+def test_split_uniform_cuts_a_wide_block_into_columns():
+    m = np.ones((20, 60), np.uint8)
+    pieces = split_uniform(m, 0, 0, nx=3, ny=1)
+    assert len(pieces) == 3
+    xs = sorted(min(p[0] for p in q) for q in pieces)
+    assert xs[0] < xs[1] < xs[2]
+
+
+def test_split_uniform_drops_mostly_empty_cells():
+    m = np.zeros((20, 60), np.uint8)
+    m[:, :20] = 1  # 只有最左邊那一格有東西
+    pieces = split_uniform(m, 0, 0, nx=3, ny=1, min_fill=0.5)
+    assert len(pieces) == 1
+
+
+def test_split_uniform_offsets_by_the_component_origin():
+    m = np.ones((10, 10), np.uint8)
+    q = split_uniform(m, 100, 200, nx=1, ny=1)[0]
+    assert min(p[0] for p in q) == 100 and min(p[1] for p in q) == 200
+
+
+def test_grad_cuts_finds_an_evenly_spaced_edge_train():
+    prof = np.zeros(300, np.float32)
+    for x in range(50, 300, 50):
+        prof[x] = 10.0
+    cuts = _grad_cuts(prof, min_distance=20)
+    assert cuts == [50, 100, 150, 200, 250]
+
+
+def test_grad_cuts_is_empty_on_a_flat_profile():
+    """黏連連通區的亮度剖面是平的——這正是暗縫路線失敗的原因（§2.5）。"""
+    assert _grad_cuts(np.full(300, 220.0, np.float32), min_distance=20) == []
+
+
+def test_best_lattice_recovers_a_known_pitch():
+    peaks = list(range(40, 400, 40))
+    w = [1.0] * len(peaks)
+    p, phase, _ = _best_lattice(peaks, w, length=400, pmin=20)
+    assert abs(p - 40) <= 1 or abs(p % 40) <= 1
+
+
+def test_best_lattice_needs_at_least_two_peaks():
+    assert _best_lattice([10], [1.0], length=200) is None
+
+
+def test_segmenters_registry_covers_both_methods():
+    assert set(SEGMENTERS) == {"grid", "gradcut"}
+
+
+def test_module_aspect_matches_the_measured_median():
+    """docs/01 §3.2 量到的 EO 1.59 / IR 1.58。改這個常數要先重量。"""
+    assert 1.5 < MODULE_ASPECT < 1.7
