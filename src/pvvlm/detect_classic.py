@@ -260,8 +260,13 @@ def split_uniform(comp_mask, x0, y0, nx, ny, min_fill=0.25):
     return out
 
 
+#: 模組外框的長寬比中位數（EO 1.59 / IR 1.58，docs/01 §3.2）。
+#: 只有在用「目標片數」反推單片尺寸時才需要它——面積給不出形狀。
+MODULE_ASPECT = 1.59
+
+
 def detect_panels_grid(image_path, threshold=DEFAULT_THRESHOLD, min_area=100,
-                       open_ksize=3, unit_q=0.35, max_split=12):
+                       open_ksize=3, unit_q=0.35, max_split=12, target_count=None):
     """門檻 → 連通區 → **依估計的單片尺寸均勻切格** → 四邊形。
 
     為什麼不是偵測接縫（2026-09-23 的失敗實驗，RESULTS.md §2.5）
@@ -285,6 +290,15 @@ def detect_panels_grid(image_path, threshold=DEFAULT_THRESHOLD, min_area=100,
     if not keep:
         return []
     unit = _unit_size(keep, unit_q)
+    if target_count:
+        # ⚠️ 跨模態提示：`_unit_size` 在「整張圖只有一個連通區」時會退化
+        #    （拿那個連通區自己當單片，於是完全不切，見 RESULTS.md §2.9）。
+        #    另一個模態拍的是同一個場景，它切出來的片數是一個**外部**尺寸錨點。
+        #    面積只給得出大小、給不出形狀，所以用實測的長寬比把它拆成寬與高。
+        total = float(sum(w * h for _, _, w, h, _ in keep))
+        ua = total / max(1, target_count)
+        if ua > 1:
+            unit = (float(np.sqrt(ua * MODULE_ASPECT)), float(np.sqrt(ua / MODULE_ASPECT)))
     out = []
     for x, y, w, h, k in keep:
         sub_mask = (lab[y : y + h, x : x + w] == k).astype(np.uint8)
@@ -647,3 +661,126 @@ def fit_segmenter(root, indices, modality, thresholds=THRESHOLD_GRID,
         if s > best_s:
             best, best_s = cand, s
     return best, best_s
+
+
+def _best_lattice(peaks, weights, length, pmin=18, pmax=None, tol_frac=0.12):
+    """在候選峰裡找「最能解釋強峰的等差格點」，回傳 (節距, 相位, 分數)。
+
+    為什麼需要它（RESULTS.md §2.10）
+    --------------------------------
+    EO 的面板同時有**模組邊界**與**電池格線**兩組週期性邊緣，
+    單純取梯度峰會把兩者混在一起切（precision 0.88 → 0.44）。
+    但兩者的**節距不同**，而模組邊界的峰更強。
+    「哪一個節距能用最少的格線解釋最多的強峰」正好把兩者分開。
+
+    分數除以 `sqrt(格線數)` 是必要的懲罰項——
+    否則節距愈小愈能解釋所有峰（極端情況節距 1 解釋全部），搜尋會退化。
+    """
+    if len(peaks) < 2:
+        return None
+    pmax = pmax or max(pmin + 1, length // 2)
+    if pmax <= pmin:
+        return None
+    x = np.asarray(peaks, np.float32)
+    w = np.asarray(weights, np.float32)
+    w = w / (w.max() or 1.0)
+    best = None
+    for p in range(int(pmin), int(pmax) + 1):
+        tol = max(1.0, tol_frac * p)
+        ph = np.mod(x, p)
+        # 相位取權重最大的那一個峰附近，再用容忍度聚合
+        order = np.argsort(-w)
+        cand = ph[order[: min(8, len(order))]]
+        for c in cand:
+            d = np.abs(ph - c)
+            d = np.minimum(d, p - d)
+            s = float(w[d <= tol].sum())
+            n_lines = max(1.0, length / p)
+            sc = s / np.sqrt(n_lines)
+            if best is None or sc > best[2]:
+                best = (p, float(c), sc)
+    return best
+
+
+def _lattice_cuts(profile, length, pmin=18, prominence_frac=0.12, tol_frac=0.12):
+    """用等差格點從梯度剖面取切線：只在**有峰支持**的格點上切。"""
+    from scipy.signal import find_peaks
+
+    prof = np.asarray(profile, np.float32)
+    if prof.size < 3 * pmin:
+        return []
+    lo, hi = float(np.median(prof)), float(prof.max())
+    if hi <= lo:
+        return []
+    pk, props = find_peaks(prof, distance=4, prominence=prominence_frac * (hi - lo))
+    if len(pk) < 2:
+        return []
+    lat = _best_lattice(pk, props["prominences"], length, pmin=pmin, tol_frac=tol_frac)
+    if lat is None:
+        return []
+    p, phase, _ = lat
+    tol = max(1.5, tol_frac * p)
+    cuts = []
+    k = 0
+    while True:
+        pos = phase + k * p
+        if pos > length - pmin:
+            break
+        if pos >= pmin:
+            near = pk[np.abs(pk - pos) <= tol]
+            # 只在真的有邊緣支持的格點切——陣列邊緣的格點常常沒有模組
+            if len(near):
+                cuts.append(int(round(float(near[np.argmin(np.abs(near - pos))]))))
+        k += 1
+    return sorted(set(cuts))
+
+
+def detect_panels_lattice(image_path, threshold=DEFAULT_THRESHOLD, min_area=100,
+                          open_ksize=3, pmin=18, prominence_frac=0.12,
+                          tol_frac=0.12, min_fill=0.25):
+    """門檻 → 連通區 → **等差格點切分** → 四邊形。
+
+    與 `detect_panels_gradcut` 的差別：切線必須同時（a）有梯度峰支持、
+    （b）落在同一個等差格點上。(b) 就是把模組邊界與電池格線分開的條件。
+    """
+    gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        raise FileNotFoundError(image_path)
+    g = gray.astype(np.float32)
+    mask = foreground_mask(gray, threshold, open_ksize)
+    gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3))
+    gy = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    out = []
+    for k in range(1, n):
+        x, y, w, h, a = stats[k]
+        if a < min_area:
+            continue
+        sm = lab[y : y + h, x : x + w] == k
+        col = (gx[y : y + h, x : x + w] * sm).sum(0) / np.maximum(sm.sum(0), 1)
+        row = (gy[y : y + h, x : x + w] * sm).sum(1) / np.maximum(sm.sum(1), 1)
+        xs = [0] + _lattice_cuts(col, w, pmin, prominence_frac, tol_frac) + [w]
+        ys = [0] + _lattice_cuts(row, h, pmin, prominence_frac, tol_frac) + [h]
+        if len(xs) == 2 and len(ys) == 2:
+            cnts, _ = cv2.findContours(sm.astype(np.uint8), cv2.RETR_EXTERNAL,
+                                       cv2.CHAIN_APPROX_SIMPLE)
+            if cnts:
+                q = quad_from_contour(max(cnts, key=cv2.contourArea))
+                out.append([(px + x, py + y) for px, py in q])
+            continue
+        for a0, b0 in zip(ys[:-1], ys[1:]):
+            for c0, d0 in zip(xs[:-1], xs[1:]):
+                sub = sm[a0:b0, c0:d0]
+                if sub.size == 0 or sub.mean() < min_fill:
+                    continue
+                ry = np.where(sub.any(1))[0]
+                rx = np.where(sub.any(0))[0]
+                if len(ry) < 2 or len(rx) < 2:
+                    continue
+                yy0, yy1 = a0 + int(ry[0]), a0 + int(ry[-1]) + 1
+                xx0, xx1 = c0 + int(rx[0]), c0 + int(rx[-1]) + 1
+                out.append([
+                    (float(x + xx0), float(y + yy0)), (float(x + xx1), float(y + yy0)),
+                    (float(x + xx1), float(y + yy1)), (float(x + xx0), float(y + yy1)),
+                ])
+    return out

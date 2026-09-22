@@ -153,9 +153,23 @@ def _seg_clf_L3(root, train_indices):
     )
 
 
+def _xseg_clf_L3(root, train_indices):
+    """`seg_clf_L3` ＋ **跨模態切分錨點**（IR 的片數救 EO 的退化影像）。"""
+    seg = _fit_segmenter_choice(root, train_indices)
+    clf, th = _fit_classifier(root, train_indices, seg)
+    return Pipeline(
+        segment=segment_fitted(seg),
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "seg_clf_L3": _seg_clf_L3,
+    "xseg_clf_L3": _xseg_clf_L3,
     "grid_clf": _grid_clf,
     "grid_clf_L3": _grid_clf_L3,
     "classic_grid_fit": _classic_grid_fit,

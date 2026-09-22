@@ -61,10 +61,16 @@ def segment_fitted(params):
     `params[modality]` 含 `method`（grid / gradcut）與該方法的參數。
     實測兩個模態選到的方法相反——EO 的白色電池格線會騙過梯度切分，
     IR 的面板平滑所以梯度切分大勝（RESULTS.md §2.9）。
+
+    回傳的函式接受選用的 `target_count`：另一個模態算出來的片數，
+    給「尺寸估計退化」的影像當外部錨點（RESULTS.md §2.11）。
     """
 
-    def _seg(image_path, modality):
-        return segment_with(params[modality], image_path)
+    def _seg(image_path, modality, target_count=None):
+        pr = params[modality]
+        if target_count and pr.get("method") == "grid":
+            pr = dict(pr, target_count=target_count)
+        return segment_with(pr, image_path)
 
     return _seg
 
@@ -170,9 +176,18 @@ class Pipeline:
     classify: callable = classify_all_normal
     bank: ReasonBank = field(default_factory=ReasonBank)
     use_cross_modal: bool = True
+    #: 用另一個模態的片數當 EO 切分的尺寸錨點
+    cross_modal_segment: bool = False
+    #: 「切分退化」的判定：EO 片數 < 這個比例 × IR 片數。
+    #: ⚠️ 實測**不能永遠套用**——無條件套用時 F 從 0.6936 掉到 0.6043，
+    #:    只在退化時套用才是 0.7059（RESULTS.md §2.11）。
+    degenerate_ratio: float = 0.5
 
     def predict_image(self, image_path, modality, eo_has_crack=None):
-        quads = self.segment(image_path, modality)
+        return self._finish(image_path, modality, self.segment(image_path, modality),
+                            eo_has_crack)
+
+    def _finish(self, image_path, modality, quads, eo_has_crack=None):
         labels = self.classify(image_path, modality, quads)
         anomaly = MODALITY_ANOMALY[modality]
         out = []
@@ -189,14 +204,30 @@ class Pipeline:
         return out
 
     def predict_pair(self, eo_path, ir_path):
-        """同時預測一個 index 的 EO 與 IR，並把 EO 的 crack 預測餵給 IR。
+        """同時預測一個 index 的 EO 與 IR，走兩條跨模態捷徑。
 
-        ⚠️ 這是跨模態規則唯一誠實的接法：`eo_has_crack` 來自**本管線對 EO 的預測**，
-           不是 GT。用 GT 量出來的增益在測試集上不存在。
+        1. **切分的尺寸錨點**：先切 IR；EO 的切分退化時（切出來的片數
+           遠少於 IR）用 IR 的片數當目標重切一次（RESULTS.md §2.11）。
+        2. **根因的語意群**：把 EO 的 crack 預測餵給 IR（§4.2）。
+
+        ⚠️ 兩條都只吃**本管線自己的預測**，不吃 GT。
+           用 GT 量出來的增益在測試集上不存在。
+        ⚠️ 若測試集不再同 index 配對，呼叫端改用 `predict_image`，
+           兩條捷徑自動退場，管線仍然可用。
         """
-        eo = self.predict_image(eo_path, "EO")
+        ir_quads = self.segment(ir_path, "IR")
+        eo_quads = self.segment(eo_path, "EO")
+        if (
+            self.cross_modal_segment
+            and ir_quads
+            and len(eo_quads) < self.degenerate_ratio * len(ir_quads)
+        ):
+            hinted = self.segment(eo_path, "EO", target_count=len(ir_quads))
+            if hinted:
+                eo_quads = hinted
+        eo = self._finish(eo_path, "EO", eo_quads)
         has_crack = any(p.label == "crack" for p in eo) if self.use_cross_modal else None
-        ir = self.predict_image(ir_path, "IR", eo_has_crack=has_crack)
+        ir = self._finish(ir_path, "IR", ir_quads, eo_has_crack=has_crack)
         return eo, ir
 
 
