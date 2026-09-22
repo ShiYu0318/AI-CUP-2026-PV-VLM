@@ -56,6 +56,7 @@ def main():
     ap.add_argument("--root", default="train_set")
     ap.add_argument("--variant", required=True, choices=sorted(VARIANTS))
     ap.add_argument("--folds", type=int, default=4)
+    ap.add_argument("--seed", type=int, default=42, help="切分 seed。FLOOR 校準靠換這個")
     ap.add_argument("--limit", type=int, default=0, help="只用前 N 個 index（快速冒煙測試）")
     ap.add_argument("--text", choices=["bigram", "char", "bert", "none"], default="bigram")
     ap.add_argument("--log", default=xlog.DEFAULT_PATH)
@@ -79,7 +80,7 @@ def main():
     per_total = {p.name: [] for p in PROTOCOL_FAMILY}
     text_vals = []
     with xlog.Timer() as timer:
-        for tr, va in kfold_splits(idx, k=args.folds):
+        for tr, va in kfold_splits(idx, k=args.folds, seed=args.seed):
             gt, pred = run_fold(args.root, S, tr, va, args.variant, text_fn)
             for p in PROTOCOL_FAMILY:
                 r = evaluate(gt, pred, p, text_fn)
@@ -114,6 +115,7 @@ def main():
         "variant": args.variant,
         "gate_version": xlog.GATE_VERSION,
         "folds": args.folds,
+        "seed": args.seed,
         "family_mean_tiou": fam_mean,
         "family_mean_total": fam_total,
         "f1_text": statistics.fmean(text_vals) if text_vals else None,
@@ -133,7 +135,7 @@ def main():
             std=statistics.fmean(statistics.pstdev(v) for v in per_proto.values()),
             minutes=timer.minutes,
             protocol_scores=result["per_protocol"],
-            note=f"folds={args.folds} text={args.text}",
+            note=f"folds={args.folds} seed={args.seed} text={args.text}",
         )
     return result
 

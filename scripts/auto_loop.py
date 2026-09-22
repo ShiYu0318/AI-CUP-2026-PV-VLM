@@ -28,9 +28,10 @@ production 還是舊尺的數字，下一個實驗拿新尺的分數去比舊尺
 文件擋不住這種錯，機制可以。本專案在官方 kit 公布時一定會 bump 版本。
 
 **3. FLOOR：改進小於門檻就不算贏。**
-⚠️ **本專案還沒量過 seed 間的標準差**，所以預設 FLOOR 是暫定值。
-`--calibrate` 會把同一個變體跑 N 次、報出標準差，**跑完才有資格設 FLOOR**。
-在那之前任何 "+0.01" 都不可信。
+2026-09-22 量到切分 seed 的標準差是 **0.0003**，故 FLOOR = 0.0005。
+⚠️ 但這個數字**天生偏小**——k-fold 下每個 index 恰好進一次驗證折，
+pooled 分數幾乎與 seed 無關。**訓練式變體會多一份初始化雜訊**，
+加入第一個會訓練的變體時必須用它自己的訓練 seed 重跑 `--calibrate`。
 
 **4. 每個結果都 commit。**
 實驗紀錄留在本機 `docs/`（不進 repo），但**程式碼的變更要有版本**，
@@ -55,8 +56,16 @@ from pvvlm.scoring import PROTOCOL_FAMILY
 from pvvlm.variants import VARIANTS
 
 STATE_PATH = os.path.join("cache", "loop_state.json")
-#: ⚠️ 暫定值。用 `--calibrate` 量到 seed 標準差之後要改成 2×std。
-DEFAULT_FLOOR = 0.005
+#: 2026-09-22 用 `--calibrate classic_floor --calibrate-runs 6 --folds 4` 量到的
+#: 切分 seed 標準差是 **0.0003**，故 FLOOR = 2×std = 0.0005。
+#:
+#: ⚠️ **這個數字只涵蓋「切分雜訊」，而且它天生就很小**：
+#:    k-fold 下每個 index 恰好進一次驗證折，pooled 分數本來就幾乎與 seed 無關，
+#:    變動的只有「哪些影像跟哪些影像一起當訓練折」。
+#:    **訓練式的變體會多一份權重初始化雜訊，量級通常大一到兩個數量級。**
+#:    加入第一個會訓練的變體時，必須用它自己的訓練 seed 重跑 `--calibrate`，
+#:    並把 FLOOR 改成那個值。用 0.0005 去 gate 一個訓練模型會放行雜訊。
+DEFAULT_FLOOR = 0.0005
 #: 六把尺裡至少要有幾把不變差
 DEFAULT_MIN_WINS = 5
 
@@ -82,7 +91,7 @@ def save_state(st, path=STATE_PATH):
         json.dump(st, f, ensure_ascii=False, indent=2)
 
 
-def run_variant(variant, folds, limit, text, root):
+def run_variant(variant, folds, limit, text, root, seed=42):
     out = os.path.join("cache", f"eval_{variant}.json")
     cmd = [
         sys.executable,
@@ -92,6 +101,7 @@ def run_variant(variant, folds, limit, text, root):
         "--text", text,
         "--root", root,
         "--json", out,
+        "--seed", str(seed),
         # 迴圈自己會寫一列（含 delta 與 passed），讓 evaluate 也寫會變成重複紀錄
         "--no-log",
     ]
@@ -107,13 +117,28 @@ def run_variant(variant, folds, limit, text, root):
         return json.load(f), log
 
 
-def gate(result, production, floor, min_wins):
+def data_key(folds, limit, text, root):
+    """量測設定的指紋。改了它就等於換了一把尺，舊基準不可比。
+
+    ⚠️ 真實會踩到的坑：拿 `--limit 60` 的冒煙測試分數當 production，
+       下一個變體用全資料集跑，**憑空多出 +0.02** ——
+       那只是資料子集不同，不是模型變好。
+    """
+    return f"folds={folds},limit={limit or 'all'},text={text},root={root}"
+
+
+def gate(result, production, floor, min_wins, key=None):
     """回傳 (passed, delta, wins, reason)。"""
     score = result["family_mean_total"]
     if score != score:  # NaN（例如沒有任何異常預測，文字分算不出來）
         score = result["family_mean_tiou"]
     if production is None:
         return True, None, None, "建立基準（沒有 production 可比）"
+    if key is not None and production.get("data_key") not in (None, key):
+        return True, None, None, (
+            f"量測設定從 {production['data_key']} 換成 {key}，"
+            f"舊基準不可比 → 重新建立基準"
+        )
     base = production["score"]
     delta = score - base
     wins = sum(
@@ -139,16 +164,23 @@ def commit(message, no_commit):
 
 
 def calibrate(variant, runs, folds, limit, text, root):
-    """量同一個設定的重複雜訊，FLOOR 該設多少由這個決定。"""
+    """量雜訊地板，FLOOR 該設多少由這個決定。
+
+    ⚠️ **換的是切分 seed，不是重跑同一個設定。**
+    古典 CV 管線是決定性的，重跑同一個 seed 得到的標準差恆為 0——
+    那個 0 沒有意義。真正會讓分數晃動的是「驗證折裡剛好抽到哪些影像」，
+    而測試集對我們來說就是一次新的抽樣。所以雜訊地板要用 seed 間的變異來量。
+    """
     vals = []
     for k in range(runs):
-        res, log = run_variant(variant, folds, limit, text, root)
+        seed = 42 + k
+        res, log = run_variant(variant, folds, limit, text, root, seed=seed)
         if res is None:
-            print(f"  第 {k + 1} 次失敗，見 {log}")
+            print(f"  seed {seed} 失敗，見 {log}")
             continue
         s = res["family_mean_total"]
         vals.append(s if s == s else res["family_mean_tiou"])
-        print(f"  第 {k + 1} 次：{vals[-1]:.4f}")
+        print(f"  seed {seed}：{vals[-1]:.4f}")
     if len(vals) < 2:
         print("樣本不足，無法估標準差")
         return
@@ -179,9 +211,11 @@ def main():
     if args.status:
         prod = st.get("production")
         print(f"GATE_VERSION = {xlog.GATE_VERSION}")
-        print(f"FLOOR        = {args.floor}（⚠️ 暫定，用 --calibrate 量過才算數）")
+        print(f"FLOOR        = {args.floor}"
+              f"（切分雜訊 2×std；⚠️ 訓練式變體要用自己的訓練 seed 重量）")
         if prod:
             print(f"production   = {prod['variant']}  {prod['score']:.4f}")
+            print(f"量測設定     = {prod.get('data_key', '（舊紀錄，未記）')}")
             for p in PROTOCOL_FAMILY:
                 print(f"    {p.name:26s} {prod['per_protocol'][p.name]:.4f}")
         else:
@@ -228,7 +262,10 @@ def main():
             save_state(st)
             continue
 
-        passed, delta, wins, reason = gate(res, st.get("production"), args.floor, args.min_wins)
+        key = data_key(args.folds, args.limit, args.text, args.root)
+        passed, delta, wins, reason = gate(
+            res, st.get("production"), args.floor, args.min_wins, key=key
+        )
         score = res["family_mean_total"]
         if score != score:
             score = res["family_mean_tiou"]
@@ -248,6 +285,7 @@ def main():
             st["production"] = {
                 "variant": variant, "score": score,
                 "per_protocol": res["per_protocol"],
+                "data_key": key,
                 "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
             }
             print(f"   → 採納為新的 production")
