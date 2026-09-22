@@ -1,0 +1,100 @@
+"""文字相似度：BERTScore 與可離線跑的代理指標。
+
+官方用 BERTScore 的 F1，但沒公布模型版本。兩個實作：
+
+`char_f1`      字元級貪婪配對的 F1。這其實就是「把 BERTScore 的 contextual
+               embedding 換成 one-hot」的退化版，零相依、毫秒級，
+               適合放在自駕迴圈裡當 gate。
+`BertScorer`   真正的 BERTScore（預設 bert-base-chinese）。慢、要下載模型，
+               用來**校準** char_f1 有沒有選錯方向。
+
+⚠️ 用代理指標選方法之前，一定要先量兩者在候選集合上的排序相關性。
+    沒量過就等於在用一把沒校準的尺——docs/02 §7 記錄了實測值。
+"""
+from __future__ import annotations
+
+import collections
+
+
+def char_f1(hyp: str, ref: str) -> float:
+    """字元級 multiset F1（BERTScore 的 one-hot 退化版）。"""
+    if not hyp or not ref:
+        return 0.0
+    a, b = collections.Counter(hyp), collections.Counter(ref)
+    common = sum((a & b).values())
+    if common == 0:
+        return 0.0
+    p, r = common / len(hyp), common / len(ref)
+    return 2 * p * r / (p + r)
+
+
+def bigram_f1(hyp: str, ref: str) -> float:
+    """字元 bigram F1；比 char_f1 更在意語序，仍然零相依。"""
+    if len(hyp) < 2 or len(ref) < 2:
+        return char_f1(hyp, ref)
+    a = collections.Counter(hyp[i : i + 2] for i in range(len(hyp) - 1))
+    b = collections.Counter(ref[i : i + 2] for i in range(len(ref) - 1))
+    common = sum((a & b).values())
+    if common == 0:
+        return 0.0
+    na, nb = sum(a.values()), sum(b.values())
+    p, r = common / na, common / nb
+    return 2 * p * r / (p + r)
+
+
+class BertScorer:
+    """真正的 BERTScore F1。延後載入模型，沒用到就不會付下載成本。"""
+
+    def __init__(self, model_name="bert-base-chinese", layer=None, device=None):
+        self.model_name = model_name
+        self.layer = layer
+        self.device = device
+        self._m = None
+        self._t = None
+
+    def _load(self):
+        if self._m is not None:
+            return
+        import torch
+        from transformers import AutoModel, AutoTokenizer
+
+        self._t = AutoTokenizer.from_pretrained(self.model_name)
+        self._m = AutoModel.from_pretrained(self.model_name, output_hidden_states=True).eval()
+        if self.device:
+            self._m = self._m.to(self.device)
+        self._torch = torch
+
+    def embed(self, texts):
+        self._load()
+        torch = self._torch
+        enc = self._t(list(texts), return_tensors="pt", padding=True, truncation=True, max_length=128)
+        if self.device:
+            enc = {k: v.to(self.device) for k, v in enc.items()}
+        with torch.no_grad():
+            out = self._m(**enc)
+        h = out.hidden_states[self.layer] if self.layer is not None else out.last_hidden_state
+        h = h / h.norm(dim=-1, keepdim=True).clamp_min(1e-9)
+        return h, enc["attention_mask"]
+
+    def score(self, hyps, refs):
+        """回傳 F1 list。特殊 token 依 BERTScore 慣例排除。"""
+        self._load()
+        torch = self._torch
+        H, hm = self.embed(hyps)
+        R, rm = self.embed(refs)
+        # 去掉 [CLS] / [SEP]
+        hm = hm.clone()
+        rm = rm.clone()
+        for m in (hm, rm):
+            m[:, 0] = 0
+            m[torch.arange(m.size(0)), m.sum(1)] = 0
+        sim = torch.bmm(H, R.transpose(1, 2))
+        mask = hm.unsqueeze(2) * rm.unsqueeze(1)
+        sim = sim.masked_fill(mask == 0, -1e4)
+        p = (sim.max(dim=2).values * hm).sum(1) / hm.sum(1).clamp_min(1)
+        r = (sim.max(dim=1).values * rm).sum(1) / rm.sum(1).clamp_min(1)
+        f = 2 * p * r / (p + r).clamp_min(1e-9)
+        return f.tolist()
+
+    def __call__(self, hyp, ref):
+        return self.score([hyp], [ref])[0]
