@@ -98,3 +98,37 @@ class BertScorer:
 
     def __call__(self, hyp, ref):
         return self.score([hyp], [ref])[0]
+
+    def pairwise(self, texts, batch=64):
+        """回傳 N×N 的 BERTScore F1 矩陣。
+
+        為什麼要這支：模板池只有 ~130 句，但 medoid 與階梯量測需要 N² 次比對。
+        一句一句呼叫是 16k 次前向傳播（數小時）；先把 embedding 算一次、
+        再用矩陣運算做 greedy matching，同樣的結果只要幾秒。
+        2026-09-22 第一版就是踩了這個坑。
+        """
+        self._load()
+        torch = self._torch
+        embs, masks = [], []
+        for i in range(0, len(texts), batch):
+            h, m = self.embed(texts[i : i + batch])
+            embs.append(h)
+            masks.append(m)
+        L = max(h.size(1) for h in embs)
+        H = torch.cat([torch.nn.functional.pad(h, (0, 0, 0, L - h.size(1))) for h in embs])
+        M = torch.cat([torch.nn.functional.pad(m, (0, L - m.size(1))) for m in masks]).clone()
+        M[:, 0] = 0
+        lens = M.sum(1)
+        M[torch.arange(M.size(0)), lens] = 0
+        n = len(texts)
+        out = torch.zeros(n, n)
+        for i in range(0, n, batch):
+            a = H[i : i + batch]
+            am = M[i : i + batch]
+            sim = torch.einsum("aid,bjd->abij", a, H)
+            mask = am[:, None, :, None] * M[None, :, None, :]
+            sim = sim.masked_fill(mask == 0, -1e4)
+            p = (sim.max(dim=3).values * am[:, None, :]).sum(2) / am.sum(1)[:, None].clamp_min(1)
+            r = (sim.max(dim=2).values * M[None, :, :]).sum(2) / M.sum(1)[None, :].clamp_min(1)
+            out[i : i + batch] = 2 * p * r / (p + r).clamp_min(1e-9)
+        return out

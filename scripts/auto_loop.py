@@ -1,0 +1,262 @@
+"""無人值守的實驗迴圈：跑 → 用誠實協定 gate → 記錄 → commit → 跑下一個。
+
+    .venv/bin/python scripts/auto_loop.py --queue classic_floor,classic_L1,classic_L3
+    .venv/bin/python scripts/auto_loop.py --queue-file cache/queue.txt --folds 4
+    .venv/bin/python scripts/auto_loop.py --status
+
+**為什麼要有這支**：瓶頸不是方法，是**迭代速度**。
+每個實驗都要人在旁邊等結果、決定下一步，一天只能推進兩三個。
+這支把「跑 → 評估 → 記錄 → 提交」變成一個佇列，整夜自己推進。
+
+設計上的四個刻意選擇
+====================
+
+**1. gate 用 `scripts/evaluate.py` 的整族協定，不是變體自己報的數字。**
+官方 evaluation kit 還沒公布（docs/01 §5.2），單一協定上的排名不可信。
+採納條件是**兩條同時成立**：
+
+    (a) 整族平均比 production 高出至少 FLOOR
+    (b) 至少 MIN_WINS 把尺上不比 production 差
+
+只看 (a) 會讓「在某一把尺上暴衝、其他把尺都退步」的變體通過——
+那通常是對某個協定假設的特化，換尺就崩。
+
+**2. GATE_VERSION 不符就作廢 production，不是繼續比。**
+真實踩過的坑（AI-CUP-2026-GO）：管線換了、gate 也換了，但 state 裡的
+production 還是舊尺的數字，下一個實驗拿新尺的分數去比舊尺的基準，
+**假性通過 +0.008**——而那 0.008 只是換了評分標準，不是模型變好。
+文件擋不住這種錯，機制可以。本專案在官方 kit 公布時一定會 bump 版本。
+
+**3. FLOOR：改進小於門檻就不算贏。**
+⚠️ **本專案還沒量過 seed 間的標準差**，所以預設 FLOOR 是暫定值。
+`--calibrate` 會把同一個變體跑 N 次、報出標準差，**跑完才有資格設 FLOOR**。
+在那之前任何 "+0.01" 都不可信。
+
+**4. 每個結果都 commit。**
+實驗紀錄留在本機 `docs/`（不進 repo），但**程式碼的變更要有版本**，
+否則「這個分數是哪一版程式跑出來的」在兩週後就答不出來了。
+`--no-commit` 可以關掉。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import statistics
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from pvvlm import experiment_log as xlog
+from pvvlm.scoring import PROTOCOL_FAMILY
+from pvvlm.variants import VARIANTS
+
+STATE_PATH = os.path.join("cache", "loop_state.json")
+#: ⚠️ 暫定值。用 `--calibrate` 量到 seed 標準差之後要改成 2×std。
+DEFAULT_FLOOR = 0.005
+#: 六把尺裡至少要有幾把不變差
+DEFAULT_MIN_WINS = 5
+
+
+def load_state(path=STATE_PATH):
+    if not os.path.exists(path):
+        return {"gate_version": xlog.GATE_VERSION, "production": None, "history": []}
+    with open(path, encoding="utf-8") as f:
+        st = json.load(f)
+    if st.get("gate_version") != xlog.GATE_VERSION:
+        print(
+            f"⚠️ GATE_VERSION 從 {st.get('gate_version')} 換成 {xlog.GATE_VERSION}。"
+            f"\n   舊的 production 基準（{st.get('production', {}).get('score') if st.get('production') else None}）"
+            f"與新尺不可比，**作廢**。下一個變體會重新建立基準。"
+        )
+        st = {"gate_version": xlog.GATE_VERSION, "production": None, "history": st.get("history", [])}
+    return st
+
+
+def save_state(st, path=STATE_PATH):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False, indent=2)
+
+
+def run_variant(variant, folds, limit, text, root):
+    out = os.path.join("cache", f"eval_{variant}.json")
+    cmd = [
+        sys.executable,
+        os.path.join("scripts", "evaluate.py"),
+        "--variant", variant,
+        "--folds", str(folds),
+        "--text", text,
+        "--root", root,
+        "--json", out,
+        # 迴圈自己會寫一列（含 delta 與 passed），讓 evaluate 也寫會變成重複紀錄
+        "--no-log",
+    ]
+    if limit:
+        cmd += ["--limit", str(limit)]
+    log = os.path.join("cache", f"loop_{variant}.log")
+    os.makedirs("cache", exist_ok=True)
+    with open(log, "w", encoding="utf-8") as f:
+        p = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT)
+    if p.returncode != 0 or not os.path.exists(out):
+        return None, log
+    with open(out, encoding="utf-8") as f:
+        return json.load(f), log
+
+
+def gate(result, production, floor, min_wins):
+    """回傳 (passed, delta, wins, reason)。"""
+    score = result["family_mean_total"]
+    if score != score:  # NaN（例如沒有任何異常預測，文字分算不出來）
+        score = result["family_mean_tiou"]
+    if production is None:
+        return True, None, None, "建立基準（沒有 production 可比）"
+    base = production["score"]
+    delta = score - base
+    wins = sum(
+        1
+        for p in PROTOCOL_FAMILY
+        if result["per_protocol"][p.name] >= production["per_protocol"][p.name] - 1e-9
+    )
+    if delta < floor:
+        return False, delta, wins, f"整族平均 {delta:+.4f} < FLOOR {floor:.4f}"
+    if wins < min_wins:
+        return False, delta, wins, f"只在 {wins}/{len(PROTOCOL_FAMILY)} 把尺上不變差（需要 {min_wins}）"
+    return True, delta, wins, f"{delta:+.4f}、{wins}/{len(PROTOCOL_FAMILY)} 把尺不變差"
+
+
+def commit(message, no_commit):
+    if no_commit:
+        return
+    subprocess.run(["git", "add", "-A"], check=False)
+    r = subprocess.run(["git", "diff", "--cached", "--quiet"], check=False)
+    if r.returncode == 0:
+        return  # 沒有變更
+    subprocess.run(["git", "commit", "-q", "-m", message], check=False)
+
+
+def calibrate(variant, runs, folds, limit, text, root):
+    """量同一個設定的重複雜訊，FLOOR 該設多少由這個決定。"""
+    vals = []
+    for k in range(runs):
+        res, log = run_variant(variant, folds, limit, text, root)
+        if res is None:
+            print(f"  第 {k + 1} 次失敗，見 {log}")
+            continue
+        s = res["family_mean_total"]
+        vals.append(s if s == s else res["family_mean_tiou"])
+        print(f"  第 {k + 1} 次：{vals[-1]:.4f}")
+    if len(vals) < 2:
+        print("樣本不足，無法估標準差")
+        return
+    std = statistics.pstdev(vals)
+    print(f"\n{variant}：平均 {statistics.fmean(vals):.4f}、標準差 {std:.4f}（{len(vals)} 次）")
+    print(f"→ 建議 FLOOR = 2×std = {2 * std:.4f}")
+    print("  低於這個門檻的『增益』多半是雜訊。把它寫進 DEFAULT_FLOOR。")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--queue", default="", help="逗號分隔的變體名")
+    ap.add_argument("--queue-file", default=None, help="一行一個變體名（# 開頭是註解）")
+    ap.add_argument("--folds", type=int, default=4)
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--text", choices=["bigram", "char", "bert", "none"], default="bigram")
+    ap.add_argument("--floor", type=float, default=DEFAULT_FLOOR)
+    ap.add_argument("--min-wins", type=int, default=DEFAULT_MIN_WINS)
+    ap.add_argument("--no-commit", action="store_true")
+    ap.add_argument("--status", action="store_true")
+    ap.add_argument("--calibrate", default=None, metavar="VARIANT")
+    ap.add_argument("--calibrate-runs", type=int, default=4)
+    args = ap.parse_args()
+
+    st = load_state()
+
+    if args.status:
+        prod = st.get("production")
+        print(f"GATE_VERSION = {xlog.GATE_VERSION}")
+        print(f"FLOOR        = {args.floor}（⚠️ 暫定，用 --calibrate 量過才算數）")
+        if prod:
+            print(f"production   = {prod['variant']}  {prod['score']:.4f}")
+            for p in PROTOCOL_FAMILY:
+                print(f"    {p.name:26s} {prod['per_protocol'][p.name]:.4f}")
+        else:
+            print("production   = 尚未建立")
+        print(f"\n已跑過 {len(st.get('history', []))} 個變體")
+        for h in st.get("history", [])[-10:]:
+            print(f"  {h['date']}  {h['variant']:20s} {h['score']:.4f}  {'✓' if h['passed'] else '✗'}  {h['reason']}")
+        print(f"\n可用變體：{', '.join(sorted(VARIANTS))}")
+        return
+
+    if args.calibrate:
+        calibrate(args.calibrate, args.calibrate_runs, args.folds, args.limit, args.text, args.root)
+        return
+
+    queue = [q.strip() for q in args.queue.split(",") if q.strip()]
+    if args.queue_file and os.path.exists(args.queue_file):
+        with open(args.queue_file, encoding="utf-8") as f:
+            queue += [
+                ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")
+            ]
+    unknown = [q for q in queue if q not in VARIANTS]
+    if unknown:
+        sys.exit(f"未知的變體：{unknown}\n可用：{sorted(VARIANTS)}")
+    if not queue:
+        sys.exit("佇列是空的。用 --queue 或 --queue-file，或看 --status")
+
+    print(f"佇列 {len(queue)} 個：{', '.join(queue)}")
+    print(f"GATE_VERSION={xlog.GATE_VERSION}  FLOOR={args.floor}  MIN_WINS={args.min_wins}\n")
+
+    for variant in queue:
+        t0 = time.time()
+        print(f"── {variant} ──")
+        res, log = run_variant(variant, args.folds, args.limit, args.text, args.root)
+        minutes = (time.time() - t0) / 60
+        if res is None:
+            print(f"   失敗（見 {log}）")
+            xlog.append(name=variant, stage="end2end", score=None, minutes=minutes,
+                        passed=False, note="執行失敗")
+            st.setdefault("history", []).append({
+                "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "variant": variant, "score": float("nan"), "passed": False,
+                "reason": "執行失敗", "minutes": minutes,
+            })
+            save_state(st)
+            continue
+
+        passed, delta, wins, reason = gate(res, st.get("production"), args.floor, args.min_wins)
+        score = res["family_mean_total"]
+        if score != score:
+            score = res["family_mean_tiou"]
+        print(f"   整族平均 {score:.4f}  {reason}  （{minutes:.1f} 分）")
+
+        xlog.append(
+            name=variant, stage="end2end", score=score, delta=delta, minutes=minutes,
+            protocol_scores=res["per_protocol"], passed=passed,
+            note=f"folds={args.folds} text={args.text} wins={wins}",
+        )
+        st.setdefault("history", []).append({
+            "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "variant": variant, "score": score, "passed": passed,
+            "reason": reason, "minutes": minutes,
+        })
+        if passed:
+            st["production"] = {
+                "variant": variant, "score": score,
+                "per_protocol": res["per_protocol"],
+                "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            }
+            print(f"   → 採納為新的 production")
+        save_state(st)
+        commit(f"chore: record {variant} experiment result", args.no_commit)
+
+    print("\n佇列跑完。`--status` 看目前的 production，"
+          "`python -m pvvlm.experiment_log rank` 看增益/小時。")
+
+
+if __name__ == "__main__":
+    main()

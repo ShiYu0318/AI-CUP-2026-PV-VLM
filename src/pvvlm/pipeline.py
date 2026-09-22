@@ -1,0 +1,162 @@
+"""端到端管線：影像 → 模組四邊形 → 類別 → 根因文字 → 提交檔。
+
+三個階段刻意做成可替換的函式，因為 docs/02 的路線圖就是**一次只換一段**：
+
+    segment(image_path, modality)      -> [quad, ...]          §3 模組切分
+    classify(image_path, modality, qs) -> [label, ...]         §4 異常分類
+    explain(modality, label, context)  -> reason 字串           §2 根因文字
+
+⚠️ **gate 問的是「換掉這一段之後，整條管線有沒有變好」**，不是那一段自己的指標。
+GO 專案踩過的對應坑：用「單獨比 base 好不好」當 gate 會系統性地拒絕好的集成成員。
+這裡的同構版本是：切分的 recall 變好但框變鬆，TIoU 的 Ot 項會把增益吃掉——
+只量切分 recall 會做出錯誤決定。所以 `scripts/evaluate.py` 一律量端到端的 F1。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .dataset import MODALITY_ANOMALY
+from .detect_classic import detect_panels
+from .reasons import build_bank, group_priors
+from .scoring import Prediction
+
+
+# ---------------------------------------------------------------------------
+# 階段一：模組切分
+# ---------------------------------------------------------------------------
+
+
+def segment_classic(image_path, modality, **kw):
+    """零訓練古典 CV。分數地板，見 docs/01 §6.1。"""
+    return detect_panels(image_path, **kw)
+
+
+# ---------------------------------------------------------------------------
+# 階段二：異常分類
+# ---------------------------------------------------------------------------
+
+
+def classify_all_normal(image_path, modality, quads):
+    """全部叫 solar_panel。分數地板的分類器。"""
+    return ["solar_panel"] * len(quads)
+
+
+# ---------------------------------------------------------------------------
+# 階段三：根因文字
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ReasonBank:
+    """模板檢索式作答。預設是 docs/01 §4.3 的 L1/L3。
+
+    `by_label`   各 label 的單一代表句（L1，BERTScore 0.7809）
+    `by_group`   各語意群的代表句（配合跨模態規則 → L3，0.7918）
+    """
+
+    by_label: dict = field(default_factory=dict)
+    by_group: dict = field(default_factory=dict)
+
+    def answer(self, label, group=None):
+        if group is not None and (label, group) in self.by_group:
+            return self.by_group[(label, group)]
+        return self.by_label.get(label, "")
+
+
+def medoid_bank(root, indices=None, text_fn=None) -> ReasonBank:
+    """從訓練折建代表句。`text_fn` 預設用 bigram 代理指標（毫秒級）。
+
+    ⚠️ `indices` 一定要只給**訓練折**。給全部就是洩漏——
+    驗證折的句子會被選進代表句。
+    """
+    from .text_score import bigram_f1
+
+    text_fn = text_fn or bigram_f1
+    bank = build_bank(root, indices=indices)
+    by_label, by_group = {}, {}
+    for label, groups in bank.items():
+        merged = {}
+        for g, c in groups.items():
+            best = _medoid(c, text_fn)
+            if best:
+                by_group[(label, g)] = best
+            for k, v in c.items():
+                merged[k] = merged.get(k, 0) + v
+        b = _medoid(merged, text_fn)
+        if b:
+            by_label[label] = b
+    return ReasonBank(by_label, by_group)
+
+
+def _medoid(counter, text_fn):
+    """群內 medoid：最大化對群內分布的期望相似度。
+
+    不是「出現次數最多的那一句」——評分是語意相似度，
+    期望分數最高的是離每一句都近的中心句。docs/02 §10 的「解碼對齊評分函數」。
+    """
+    keys = list(counter)
+    if not keys:
+        return None
+    w = [counter[k] for k in keys]
+    tot = sum(w)
+    best, bs = None, -1.0
+    for h in keys:
+        s = sum(wi * text_fn(h, r) for r, wi in zip(keys, w)) / tot
+        if s > bs:
+            best, bs = h, s
+    return best
+
+
+def cross_modal_group(modality, eo_has_crack):
+    """docs/01 §4.2 的跨模態規則。
+
+    IR 的 hotspot 該寫哪一群，幾乎由同 index 的 EO 有沒有 crack 決定
+    （board_crack 組 177/178 有 crack、micro_crack 組 0/161）。
+
+    ⚠️ 這是訓練集上的統計，不是官方規則。`eo_has_crack` 為 None
+    （測試集若不再同 index 配對）時回傳 None，管線會自動降級到 L1。
+    """
+    if modality != "IR" or eo_has_crack is None:
+        return "structural" if modality == "EO" else None
+    return "board_crack" if eo_has_crack else "micro_crack"
+
+
+# ---------------------------------------------------------------------------
+# 組裝
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Pipeline:
+    segment: callable = segment_classic
+    classify: callable = classify_all_normal
+    bank: ReasonBank = field(default_factory=ReasonBank)
+    use_cross_modal: bool = True
+
+    def predict_image(self, image_path, modality, eo_has_crack=None):
+        quads = self.segment(image_path, modality)
+        labels = self.classify(image_path, modality, quads)
+        anomaly = MODALITY_ANOMALY[modality]
+        out = []
+        for q, lab in zip(quads, labels):
+            if lab not in ("solar_panel", anomaly):
+                lab = "solar_panel"  # 類別與模態綁死，見 docs/01 §3.1
+            reason = None
+            if lab == anomaly:
+                g = cross_modal_group(modality, eo_has_crack) if self.use_cross_modal else None
+                reason = self.bank.answer(lab, g) or self.bank.answer(lab)
+                # 空 reason 該筆文字分記 0（make_submission.py 的規則），
+                # 所以寧可送一句先驗句也不要留空。
+            out.append(Prediction(lab, q, reason))
+        return out
+
+    def predict_pair(self, eo_path, ir_path):
+        """同時預測一個 index 的 EO 與 IR，並把 EO 的 crack 預測餵給 IR。
+
+        ⚠️ 這是跨模態規則唯一誠實的接法：`eo_has_crack` 來自**本管線對 EO 的預測**，
+           不是 GT。用 GT 量出來的增益在測試集上不存在。
+        """
+        eo = self.predict_image(eo_path, "EO")
+        has_crack = any(p.label == "crack" for p in eo) if self.use_cross_modal else None
+        ir = self.predict_image(ir_path, "IR", eo_has_crack=has_crack)
+        return eo, ir

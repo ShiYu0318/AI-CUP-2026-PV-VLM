@@ -1,0 +1,142 @@
+"""gate：把一個管線變體放在誠實協定下量，回報整族協定的端到端分數。
+
+    .venv/bin/python scripts/evaluate.py --variant classic_L1 --folds 4
+
+誠實協定（沒照這個量的數字不准進 RESULTS.md）
+---------------------------------------------
+1. **image-disjoint 切分**，EO 與 IR 一起走（同 index 是同一個場景，分開切會洩漏）
+2. **整族協定**（`PROTOCOL_FAMILY` 六把尺），回報每一把 + 平均
+3. **模板庫只在訓練折上建**，驗證折作答
+4. 文字分用真 BERTScore（`--text bert`）或代理指標（`--text bigram`，預設）
+5. 至少 4 折，回報平均 ±標準差
+
+⚠️ 量的是**端到端 F1**，不是某一段自己的指標。
+   切分 recall 變好但框變鬆時，TIoU 的 Ot 項會把增益吃掉——
+   只量切分 recall 會做出錯誤決定。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import statistics
+import sys
+
+from pvvlm import experiment_log as xlog
+from pvvlm.dataset import image_path, kfold_splits, list_indices, load_split
+from pvvlm.pipeline import Pipeline, medoid_bank
+from pvvlm.scoring import PROTOCOL_FAMILY, Prediction, evaluate
+from pvvlm.text_score import BertScorer, bigram_f1, char_f1
+from pvvlm.variants import VARIANTS
+
+
+def gt_dict(S):
+    return {
+        f"{m}/image/{i}.jpg": [Prediction(x.label, x.points, x.reason) for x in s.shapes]
+        for (i, m), s in S.items()
+    }
+
+
+def run_fold(root, S, train_idx, val_idx, variant, text_fn):
+    build = VARIANTS[variant]
+    pipe: Pipeline = build(root=root, train_indices=set(train_idx))
+    gt, pred = {}, {}
+    for i in val_idx:
+        # ⚠️ 走 predict_pair，讓跨模態規則吃**自己對 EO 的預測**而不是 GT。
+        #    用 GT 量出來的增益在測試集上不存在。
+        eo, ir = pipe.predict_pair(image_path(root, i, "EO"), image_path(root, i, "IR"))
+        for m, ps in (("EO", eo), ("IR", ir)):
+            key = f"{m}/image/{i}.jpg"
+            gt[key] = [Prediction(x.label, x.points, x.reason) for x in S[(i, m)].shapes]
+            pred[key] = ps
+    return gt, pred
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--variant", required=True, choices=sorted(VARIANTS))
+    ap.add_argument("--folds", type=int, default=4)
+    ap.add_argument("--limit", type=int, default=0, help="只用前 N 個 index（快速冒煙測試）")
+    ap.add_argument("--text", choices=["bigram", "char", "bert", "none"], default="bigram")
+    ap.add_argument("--log", default=xlog.DEFAULT_PATH)
+    ap.add_argument("--no-log", action="store_true")
+    ap.add_argument("--json", default=None)
+    args = ap.parse_args()
+
+    idx = list_indices(args.root)
+    if args.limit:
+        idx = idx[: args.limit]
+    S = load_split(args.root, idx)
+
+    if args.text == "none":
+        text_fn = None
+    elif args.text == "bert":
+        text_fn = BertScorer()
+    else:
+        text_fn = bigram_f1 if args.text == "bigram" else char_f1
+
+    per_proto = {p.name: [] for p in PROTOCOL_FAMILY}
+    per_total = {p.name: [] for p in PROTOCOL_FAMILY}
+    text_vals = []
+    with xlog.Timer() as timer:
+        for tr, va in kfold_splits(idx, k=args.folds):
+            gt, pred = run_fold(args.root, S, tr, va, args.variant, text_fn)
+            for p in PROTOCOL_FAMILY:
+                r = evaluate(gt, pred, p, text_fn)
+                per_proto[p.name].append(r["F1_TIoU"])
+                if r["F1_TEXT"] == r["F1_TEXT"]:  # not NaN
+                    per_total[p.name].append(r["F1"])
+                    if p is PROTOCOL_FAMILY[0]:
+                        text_vals.append(r["F1_TEXT"])
+
+    fam_mean = statistics.fmean(statistics.fmean(v) for v in per_proto.values())
+    fam_total = (
+        statistics.fmean(statistics.fmean(v) for v in per_total.values() if v)
+        if any(per_total.values())
+        else float("nan")
+    )
+
+    print(f"變體 {args.variant}｜{args.folds} 折｜{len(idx)} 個 index｜文字分 {args.text}")
+    print(f"GATE_VERSION = {xlog.GATE_VERSION}\n")
+    print(f"{'協定':26s} {'F1_TIoU':>9s} {'±std':>8s} {'F1(含文字)':>12s}")
+    for p in PROTOCOL_FAMILY:
+        v = per_proto[p.name]
+        t = per_total[p.name]
+        tv = f"{statistics.fmean(t):12.4f}" if t else f"{'—':>12s}"
+        print(f"{p.name:26s} {statistics.fmean(v):9.4f} {statistics.pstdev(v):8.4f}{tv}")
+    print(f"\n{'整族平均 F1_TIoU':26s} {fam_mean:9.4f}")
+    if text_vals:
+        print(f"{'F1_TEXT':26s} {statistics.fmean(text_vals):9.4f}")
+        print(f"{'整族平均 F1（0.7/0.3）':26s} {fam_total:9.4f}")
+    print(f"{'機器時間（分）':26s} {timer.minutes:9.1f}")
+
+    result = {
+        "variant": args.variant,
+        "gate_version": xlog.GATE_VERSION,
+        "folds": args.folds,
+        "family_mean_tiou": fam_mean,
+        "family_mean_total": fam_total,
+        "f1_text": statistics.fmean(text_vals) if text_vals else None,
+        "per_protocol": {k: statistics.fmean(v) for k, v in per_proto.items()},
+        "per_protocol_std": {k: statistics.pstdev(v) for k, v in per_proto.items()},
+        "minutes": timer.minutes,
+    }
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=2)
+    if not args.no_log:
+        xlog.append(
+            args.log,
+            name=args.variant,
+            stage="end2end",
+            score=fam_total if fam_total == fam_total else fam_mean,
+            std=statistics.fmean(statistics.pstdev(v) for v in per_proto.values()),
+            minutes=timer.minutes,
+            protocol_scores=result["per_protocol"],
+            note=f"folds={args.folds} text={args.text}",
+        )
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 0)
