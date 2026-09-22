@@ -26,7 +26,7 @@ from .pipeline import (
     segment_grid,
     segment_tuned,
 )
-from .train_classifier import collect, fit_threshold_for_f1
+from .train_classifier import collect, fit_threshold_for_f1, fit_two_pass
 
 
 def _classic_no_text(root, train_indices):
@@ -204,9 +204,27 @@ def _xseg_nb_clf_L3(root, train_indices):
     )
 
 
+def _xseg_cross_clf_L3(root, train_indices):
+    """`xseg_clf_L3` ＋ **跨模態影像層級特徵**（IR 吃得到「EO 有幾片裂的」）。
+
+    訓練走兩階段（`fit_two_pass`）：EO 先訓好 → 用它預測訓練影像 → 當 IR 的特徵。
+    ⚠️ 用預測而不是 GT，才不會在訓練與推論之間造成分布不一致。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    clf, th = fit_two_pass(root, train_indices, seg, ModuleClassifier)
+    return Pipeline(
+        segment=segment_fitted(seg),
+        classify=classify_by_model(clf, th, use_cross=True),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "xseg_nb_clf_L3": _xseg_nb_clf_L3,
+    "xseg_cross_clf_L3": _xseg_cross_clf_L3,
     "seg_clf_L3": _seg_clf_L3,
     "xseg_clf_L3": _xseg_clf_L3,
     "xseg_fit_clf_L3": _xseg_fit_clf_L3,

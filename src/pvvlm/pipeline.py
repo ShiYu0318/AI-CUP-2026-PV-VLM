@@ -80,7 +80,7 @@ def segment_fitted(params):
 # ---------------------------------------------------------------------------
 
 
-def classify_all_normal(image_path, modality, quads):
+def classify_all_normal(image_path, modality, quads, cross=None):
     """全部叫 solar_panel。分數地板的分類器。"""
     return ["solar_panel"] * len(quads)
 
@@ -184,11 +184,13 @@ class Pipeline:
     degenerate_ratio: float = 0.5
 
     def predict_image(self, image_path, modality, eo_has_crack=None):
+        # ⚠️ 單張推論沒有配對影像，跨模態特徵一律給 0——
+        #    這正是測試集若不再同 index 配對時的降級路徑。
         return self._finish(image_path, modality, self.segment(image_path, modality),
-                            eo_has_crack)
+                            eo_has_crack, cross=0)
 
-    def _finish(self, image_path, modality, quads, eo_has_crack=None):
-        labels = self.classify(image_path, modality, quads)
+    def _finish(self, image_path, modality, quads, eo_has_crack=None, cross=None):
+        labels = self.classify(image_path, modality, quads, cross=cross)
         anomaly = MODALITY_ANOMALY[modality]
         out = []
         for q, lab in zip(quads, labels):
@@ -225,13 +227,14 @@ class Pipeline:
             hinted = self.segment(eo_path, "EO", target_count=len(ir_quads))
             if hinted:
                 eo_quads = hinted
-        eo = self._finish(eo_path, "EO", eo_quads)
-        has_crack = any(p.label == "crack" for p in eo) if self.use_cross_modal else None
-        ir = self._finish(ir_path, "IR", ir_quads, eo_has_crack=has_crack)
+        eo = self._finish(eo_path, "EO", eo_quads, cross=0)
+        n_crack = sum(1 for p in eo if p.label == "crack")
+        has_crack = bool(n_crack) if self.use_cross_modal else None
+        ir = self._finish(ir_path, "IR", ir_quads, eo_has_crack=has_crack, cross=n_crack)
         return eo, ir
 
 
-def classify_by_model(clf, thresholds, use_neighbours=False):
+def classify_by_model(clf, thresholds, use_neighbours=False, use_cross=False):
     """用 `ModuleClassifier` 的機率 + 分模態門檻決定 label。
 
     ⚠️ 提交格式**沒有 confidence 欄位**——每個送出的框都進 precision 分母。
@@ -242,11 +245,12 @@ def classify_by_model(clf, thresholds, use_neighbours=False):
     from .classify import image_features
     from .dataset import MODALITY_ANOMALY
 
-    def _clf(image_path, modality, quads):
+    def _clf(image_path, modality, quads, cross=None):
         if not quads:
             return []
         gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
-        X, keep = image_features(gray, quads, use_neighbours=use_neighbours)
+        X, keep = image_features(gray, quads, use_neighbours=use_neighbours,
+                                 cross=cross if use_cross else None)
         labels = ["solar_panel"] * len(quads)
         if len(keep) == 0:
             return labels
