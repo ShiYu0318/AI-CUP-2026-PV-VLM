@@ -132,3 +132,39 @@ class BertScorer:
             r = (sim.max(dim=2).values * M[None, :, :]).sum(2) / M.sum(1)[None, :].clamp_min(1)
             out[i : i + batch] = 2 * p * r / (p + r).clamp_min(1e-9)
         return out
+
+    def cross_matrix(self, hyps, refs, batch=64):
+        """回傳 len(hyps) × len(refs) 的 BERTScore F1 矩陣。
+
+        合成中心句的搜尋需要「一批候選句 × 一組參考句」的分數。
+        每個候選只嵌入一次、再用矩陣運算配對——
+        一句一句呼叫是數萬次前向傳播。
+        """
+        self._load()
+        torch = self._torch
+
+        def pack(texts):
+            es, ms = [], []
+            for i in range(0, len(texts), batch):
+                h, m = self.embed(texts[i : i + batch])
+                es.append(h)
+                ms.append(m)
+            L = max(e.size(1) for e in es)
+            H = torch.cat([torch.nn.functional.pad(e, (0, 0, 0, L - e.size(1))) for e in es])
+            M = torch.cat([torch.nn.functional.pad(m, (0, L - m.size(1))) for m in ms]).clone()
+            M[:, 0] = 0
+            M[torch.arange(M.size(0)), M.sum(1)] = 0
+            return H, M
+
+        A, AM = pack(list(hyps))
+        B, BM = pack(list(refs))
+        out = torch.zeros(len(hyps), len(refs))
+        for i in range(0, len(hyps), batch):
+            a, am = A[i : i + batch], AM[i : i + batch]
+            sim = torch.einsum("aid,bjd->abij", a, B)
+            mask = am[:, None, :, None] * BM[None, :, None, :]
+            sim = sim.masked_fill(mask == 0, -1e4)
+            p = (sim.max(dim=3).values * am[:, None, :]).sum(2) / am.sum(1)[:, None].clamp_min(1)
+            r = (sim.max(dim=2).values * BM[None, :, :]).sum(2) / BM.sum(1)[None, :].clamp_min(1)
+            out[i : i + batch] = 2 * p * r / (p + r).clamp_min(1e-9)
+        return out

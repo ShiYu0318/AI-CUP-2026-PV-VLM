@@ -25,6 +25,8 @@ import glob
 import json
 import os
 
+import numpy as np
+
 #: IR hotspot 的三個語意群 + 未歸類
 IR_GROUPS = {
     "board_crack": ("模組板破裂造成導電路徑受損、電阻上升", ("破裂", "破損", "龜裂", "碎裂", "裂損", "裂開")),
@@ -101,3 +103,86 @@ def group_priors(bank, label):
     tot = {g: sum(c.values()) for g, c in bank[label].items()}
     n = sum(tot.values())
     return {g: v / n for g, v in tot.items()}
+
+
+# ---------------------------------------------------------------------------
+# 合成中心句：不從模板池裡挑，而是組一句「期望分數最高」的
+# ---------------------------------------------------------------------------
+#
+# medoid 是「從池子裡挑一句」的上界（docs/01 §4.3 的 L4 = 0.8025）。
+# 但評分是**語意相似度**，不要求答案出現在訓練集裡——
+# 一句刻意寫成「群內平均」的合成句可能比群裡任何一句都高。
+#
+# 作法：把群內模板拆成子句，用 beam search 逐句拼接，
+# 目標函數就是對群內分布的期望 BERTScore。
+#
+# ⚠️ 搜尋的目標函數必須與評分函數是**同一個**。用代理指標搜出來的句子
+#    是在優化代理指標，不是優化分數。所以這支一律吃真 BertScorer。
+
+
+def split_clauses(text):
+    """把一句根因拆成子句。中文用逗號與句號切。"""
+    out = []
+    buf = ""
+    for ch in text:
+        buf += ch
+        if ch in "，,。":
+            s = buf.strip()
+            if len(s) > 1:
+                out.append(s)
+            buf = ""
+    s = buf.strip()
+    if len(s) > 1:
+        out.append(s)
+    return out
+
+
+def synth_centroid(templates, scorer, beam=8, max_clauses=4, max_chars=60,
+                   candidates_per_step=40):
+    """組一句對 `templates`（{句子: 次數}）期望 BERTScore 最高的句子。
+
+    回傳 (句子, 期望分數)。`scorer` 需有 `cross_matrix(hyps, refs)`。
+    """
+    refs = list(templates)
+    if not refs:
+        return None, 0.0
+    w = np.asarray([templates[r] for r in refs], dtype=float)
+    w = w / w.sum()
+
+    pool = []
+    seen = set()
+    for r in refs:
+        for c in split_clauses(r):
+            if c not in seen:
+                seen.add(c)
+                pool.append(c)
+    pool = pool[:candidates_per_step * 2]
+    if not pool:
+        return None, 0.0
+
+    def expected(hyps):
+        M = scorer.cross_matrix(hyps, refs).numpy()
+        return M @ w
+
+    best_sent, best_score = None, -1.0
+    beams = [("", 0.0)]
+    for _ in range(max_clauses):
+        cands = []
+        for prefix, _ in beams:
+            for c in pool:
+                if c in prefix:
+                    continue
+                s = prefix + c
+                if len(s) <= max_chars:
+                    cands.append(s)
+        if not cands:
+            break
+        cands = list(dict.fromkeys(cands))[: candidates_per_step * beam]
+        scores = expected(cands)
+        order = np.argsort(-scores)[:beam]
+        beams = [(cands[i], float(scores[i])) for i in order]
+        if beams[0][1] > best_score:
+            best_sent, best_score = beams[0][0], beams[0][1]
+        else:
+            break  # 這一步沒有變好就停，多加子句只會稀釋
+    return best_sent, best_score
