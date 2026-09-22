@@ -102,3 +102,61 @@ def predict_eo_cracks(root, indices, seg_eo, clf, threshold, use_neighbours=Fals
             continue
         out[i] = int((clf.predict_proba(X, "EO") >= threshold).sum())
     return out
+
+
+def fit_threshold_end_to_end(root, indices, modality, seg_params, clf,
+                             grid=None, sample=200, seed=42, use_neighbours=False,
+                             cross=None):
+    """挑讓**端到端 macro F1_TIoU** 最大的機率門檻，而不是 crop 層級 F1。
+
+    為什麼兩者不同
+    --------------
+    把一片模組從 `solar_panel` 改判成異常是一次**交換**：
+    誤判會同時（a）在異常類多一個 FP、（b）在 `solar_panel` 少一個 TP。
+    crop 層級的 F1 只看得到 (a)，所以它挑出來的門檻系統性偏低。
+    而 macro 協定下 `solar_panel` 佔 1/3 的權重，(b) 並不便宜。
+
+    ⚠️ 只吃訓練折。成本比 crop 層級高（要跑真的配對），所以預設只用 200 張抽樣。
+    """
+    import random
+
+    from .scoring import PROTOCOL_FAMILY, Prediction, evaluate
+
+    grid = grid if grid is not None else np.arange(0.05, 0.96, 0.05)
+    idx = sorted(indices)
+    rng = random.Random(seed)
+    if len(idx) > sample:
+        idx = rng.sample(idx, sample)
+    S = load_split(root, idx, modality=modality)
+    an = MODALITY_ANOMALY[modality]
+
+    cached = []
+    gt = {}
+    for i in idx:
+        p = image_path(root, i, modality)
+        quads = segment_with(seg_params, p)
+        key = f"{modality}/image/{i}.jpg"
+        gt[key] = [Prediction(x.label, x.points, None) for x in S[(i, modality)].shapes]
+        if not quads:
+            cached.append((key, [], np.zeros(0, np.float32)))
+            continue
+        gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        X, keep = image_features(gray, quads, use_neighbours=use_neighbours,
+                                 cross=None if cross is None else cross.get(i, 0))
+        kq = [quads[k] for k in keep]
+        prob = clf.predict_proba(X, modality) if len(keep) else np.zeros(0, np.float32)
+        cached.append((key, kq, prob))
+
+    classes = ("solar_panel", an)
+    best, bs = 0.5, -1.0
+    for t in grid:
+        pred = {}
+        for key, quads, prob in cached:
+            pred[key] = [
+                Prediction(an if (len(prob) and prob[j] >= t) else "solar_panel", q)
+                for j, q in enumerate(quads)
+            ]
+        r = evaluate(gt, pred, PROTOCOL_FAMILY[0], classes=classes)
+        if r["F1_TIoU"] > bs:
+            best, bs = float(t), r["F1_TIoU"]
+    return best, bs

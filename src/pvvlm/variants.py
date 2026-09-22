@@ -26,7 +26,12 @@ from .pipeline import (
     segment_grid,
     segment_tuned,
 )
-from .train_classifier import collect, fit_threshold_for_f1, fit_two_pass
+from .train_classifier import (
+    collect,
+    fit_threshold_end_to_end,
+    fit_threshold_for_f1,
+    fit_two_pass,
+)
 
 
 def _classic_no_text(root, train_indices):
@@ -221,8 +226,27 @@ def _xseg_cross_clf_L3(root, train_indices):
     )
 
 
+def _xseg_e2e_clf_L3(root, train_indices):
+    """`xseg_clf_L3` ＋ 分類器門檻改成**對齊端到端 macro F1**（而不是 crop 層級 F1）。"""
+    seg = _fit_segmenter_choice(root, train_indices)
+    clf = ModuleClassifier()
+    th = {}
+    for m in ("EO", "IR"):
+        X, y = collect(root, train_indices, m, seg[m])
+        clf.fit(X, y, m)
+        th[m], _ = fit_threshold_end_to_end(root, train_indices, m, seg[m], clf)
+    return Pipeline(
+        segment=segment_fitted(seg),
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
+    "xseg_e2e_clf_L3": _xseg_e2e_clf_L3,
     "xseg_nb_clf_L3": _xseg_nb_clf_L3,
     "xseg_cross_clf_L3": _xseg_cross_clf_L3,
     "seg_clf_L3": _seg_clf_L3,
