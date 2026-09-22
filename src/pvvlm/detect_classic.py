@@ -55,3 +55,51 @@ def detect_panels(image_path, threshold=DEFAULT_THRESHOLD, min_area=100, open_ks
     if gray is None:
         raise FileNotFoundError(image_path)
     return components_to_quads(foreground_mask(gray, threshold, open_ksize), min_area)
+
+
+#: 門檻掃描的候選值。實測（docs/RESULTS.md §2.4）最佳值**分模態不同**：
+#: EO 的面板是深藍色、貼近黑背景，門檻要低；
+#: IR 的面板是亮灰色、模組間的接縫是「暗但不全黑」，門檻要高才切得開。
+THRESHOLD_GRID = (8, 12, 20, 30, 45, 60, 80, 100, 120, 140)
+
+
+def fit_threshold(root, indices, modality, grid=THRESHOLD_GRID, sample=60, seed=42):
+    """在**訓練折**上挑每個模態的前景門檻。
+
+    ⚠️ 這是有學習的一步，所以只能吃訓練折的 index。
+       在全資料集上挑門檻再拿同一份資料評估就是洩漏——
+       `variants.py` 的 builder 簽章只拿得到 `train_indices`，靠簽章擋住。
+
+    目標函數用的是**端到端會在意的東西的代理**：
+    切出來的四邊形與 GT 的 TIoU-recall + TIoU-precision 的調和平均。
+    不用「連通區數 == GT 數」當目標，因為數字對了不代表框對了。
+    """
+    import random
+
+    from .dataset import image_path, load_split
+    from .scoring import match_one_image
+
+    idx = sorted(indices)
+    rng = random.Random(seed)
+    if len(idx) > sample:
+        idx = rng.sample(idx, sample)
+    S = load_split(root, idx, modality=modality)
+
+    best, best_s = grid[0], -1.0
+    for t in grid:
+        r_sum = p_sum = 0.0
+        n_gt = n_det = 0
+        for i in idx:
+            gts = [s.points for s in S[(i, modality)].shapes]
+            dets = detect_panels(image_path(root, i, modality), threshold=t)
+            _, rs, ps = match_one_image(gts, dets)
+            r_sum += rs
+            p_sum += ps
+            n_gt += len(gts)
+            n_det += len(dets)
+        r = r_sum / n_gt if n_gt else 0.0
+        p = p_sum / n_det if n_det else 0.0
+        s = 2 * p * r / (p + r) if (p + r) > 0 else 0.0
+        if s > best_s:
+            best, best_s = t, s
+    return best, best_s

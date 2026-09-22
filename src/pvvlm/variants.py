@@ -8,12 +8,14 @@ builder 收 `(root, train_indices)`，回傳一個 `Pipeline`。
 """
 from __future__ import annotations
 
+from .detect_classic import fit_threshold
 from .pipeline import (
     Pipeline,
     ReasonBank,
     classify_all_normal,
     medoid_bank,
     segment_classic,
+    segment_tuned,
 )
 
 
@@ -57,8 +59,24 @@ def _classic_L3(root, train_indices):
     )
 
 
+def _classic_thresh_fit(root, train_indices):
+    """前景門檻**在訓練折上擬合**，每個模態各一個。
+
+    ⚠️ 門檻是有學習的參數。在全資料集上挑再用同一份資料評估就是洩漏，
+       所以只吃 `train_indices`。擬合成本約 6 秒（60 張抽樣 × 10 個候選值）。
+    """
+    th = {m: fit_threshold(root, train_indices, m)[0] for m in ("EO", "IR")}
+    return Pipeline(
+        segment=segment_tuned(th),
+        classify=classify_all_normal,
+        bank=ReasonBank(),
+        use_cross_modal=False,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "classic_L1": _classic_L1,
     "classic_L3": _classic_L3,
+    "classic_thresh_fit": _classic_thresh_fit,
 }

@@ -27,8 +27,23 @@ from .scoring import Prediction
 
 
 def segment_classic(image_path, modality, **kw):
-    """零訓練古典 CV。分數地板，見 docs/01 §6.1。"""
+    """零訓練古典 CV，固定門檻。分數地板，見 docs/01 §6.1。"""
     return detect_panels(image_path, **kw)
+
+
+def segment_tuned(thresholds, **kw):
+    """分模態門檻的切分器。`thresholds` 是 {"EO": int, "IR": int}。
+
+    為什麼要分模態：實測（RESULTS.md §2.4）EO 的最佳門檻是 8、IR 是 100。
+    IR 的模組接縫是「暗但不全黑」，門檻要拉高才切得開；
+    EO 的面板本來就深，拉高會把面板自己吃掉。
+    用單一門檻等於在兩個模態之間妥協，兩邊都不對。
+    """
+
+    def _seg(image_path, modality):
+        return detect_panels(image_path, threshold=thresholds.get(modality, 12), **kw)
+
+    return _seg
 
 
 # ---------------------------------------------------------------------------
