@@ -111,12 +111,12 @@ def _fit_segmenter_choice(root, train_indices):
     return {m: fit_segmenter(root, train_indices, m)[0] for m in ("EO", "IR")}
 
 
-def _fit_classifier(root, train_indices, seg, **kw):
+def _fit_classifier(root, train_indices, seg, use_neighbours=False, **kw):
     """切分參數 → 蒐集逐模組樣本 → 訓練 → 在訓練折上挑機率門檻。"""
     clf = ModuleClassifier(**kw)
     th = {}
     for m in ("EO", "IR"):
-        X, y = collect(root, train_indices, m, seg[m])
+        X, y = collect(root, train_indices, m, seg[m], use_neighbours=use_neighbours)
         clf.fit(X, y, m)
         th[m], _ = fit_threshold_for_f1(clf, X, y, m)
     return clf, th
@@ -186,8 +186,27 @@ def _xseg_fit_clf_L3(root, train_indices):
     )
 
 
+def _xseg_nb_clf_L3(root, train_indices):
+    """`xseg_clf_L3` ＋ **鄰居相對特徵**（分類器的特徵 18 維 → 23 維）。
+
+    ⚠️ 鄰居特徵是**選項**而不是直接加進 `FEATURE_NAMES`。
+       直接加會讓所有既有變體的分數跟著變，之前量的基準全部作廢——
+       跟 `GATE_VERSION` 擋的是同一類錯誤。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    clf, th = _fit_classifier(root, train_indices, seg, use_neighbours=True)
+    return Pipeline(
+        segment=segment_fitted(seg),
+        classify=classify_by_model(clf, th, use_neighbours=True),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
+    "xseg_nb_clf_L3": _xseg_nb_clf_L3,
     "seg_clf_L3": _seg_clf_L3,
     "xseg_clf_L3": _xseg_clf_L3,
     "xseg_fit_clf_L3": _xseg_fit_clf_L3,

@@ -13,7 +13,7 @@ from .dataset import MODALITY_ANOMALY, image_path, load_split
 from .detect_classic import segment_with
 
 
-def collect(root, indices, modality, seg_params, limit=None):
+def collect(root, indices, modality, seg_params, limit=None, use_neighbours=False):
     idx = sorted(indices)[: limit or len(indices)]
     S = load_split(root, idx, modality=modality)
     an = MODALITY_ANOMALY[modality]
@@ -24,7 +24,7 @@ def collect(root, indices, modality, seg_params, limit=None):
         if not quads:
             continue
         gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
-        X, keep = image_features(gray, quads)
+        X, keep = image_features(gray, quads, use_neighbours=use_neighbours)
         if len(keep) == 0:
             continue
         y = label_quads([quads[k] for k in keep], S[(i, modality)].shapes, an)

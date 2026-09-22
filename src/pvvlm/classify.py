@@ -31,12 +31,28 @@ from .geometry import area as poly_area
 from .geometry import bbox, iou
 
 #: 特徵名稱，順序即特徵向量的順序。保留是為了做特徵重要度分析。
-FEATURE_NAMES = (
+BASE_FEATURE_NAMES = (
     "p10", "p50", "p90", "mean", "std", "p90_p10",
     "grad_mean", "grad_p90",
     "rel_p50", "rel_p90", "rel_mean", "rel_grad_mean", "rel_grad_p90",
     "area_rel", "aspect", "cx", "cy", "fill",
 )
+
+#: 與**鄰近模組**（而不是全圖）相比。熱點的定義是「比旁邊熱」，
+#: 而影像上有光照與溫度梯度，全圖中位數是比較吵的參考。
+NEIGHBOUR_FEATURE_NAMES = ("nb_p50", "nb_p90", "nb_mean", "nb_grad_mean", "nb_area")
+
+#: 鄰居相對特徵取幾個最近的模組當參考
+N_NEIGHBOURS = 6
+
+#: 預設的特徵組（不含鄰居），保留給既有變體——
+#: ⚠️ 改動特徵集等於換尺，所以鄰居特徵是**選項**而不是直接加上去。
+#:    直接加會讓所有既有變體的分數跟著變，之前量的基準全部作廢。
+FEATURE_NAMES = BASE_FEATURE_NAMES
+
+
+def feature_names(use_neighbours=False):
+    return BASE_FEATURE_NAMES + (NEIGHBOUR_FEATURE_NAMES if use_neighbours else ())
 
 
 def crop_features(gray, quad):
@@ -66,20 +82,27 @@ def crop_features(gray, quad):
     }
 
 
-def image_features(gray, quads):
-    """一張圖所有模組的特徵矩陣，含「與同圖中位數的比值」。"""
+def image_features(gray, quads, use_neighbours=False):
+    """一張圖所有模組的特徵矩陣，含「與同圖中位數的比值」。
+
+    `use_neighbours=True` 會多出 5 個「與最近幾片模組相比」的欄位。
+    """
+    names = feature_names(use_neighbours)
     raw = [crop_features(gray, q) for q in quads]
     keep = [k for k, r in enumerate(raw) if r is not None]
     if not keep:
-        return np.zeros((0, len(FEATURE_NAMES)), np.float32), []
+        return np.zeros((0, len(names)), np.float32), []
     med = {
         k: float(np.median([raw[i][k] for i in keep]) or 1.0)
         for k in ("p50", "p90", "mean", "grad_mean", "grad_p90", "area")
     }
+    nb_med = None
+    if use_neighbours:
+        nb_med = _neighbour_medians(raw, keep)
     rows = []
-    for i in keep:
+    for j, i in enumerate(keep):
         r = raw[i]
-        rows.append([
+        row = [
             r["p10"], r["p50"], r["p90"], r["mean"], r["std"], r["p90_p10"],
             r["grad_mean"], r["grad_p90"],
             r["p50"] / max(med["p50"], 1e-6),
@@ -89,8 +112,32 @@ def image_features(gray, quads):
             r["grad_p90"] / max(med["grad_p90"], 1e-6),
             r["area"] / max(med["area"], 1e-6),
             r["aspect"], r["cx"], r["cy"], r["fill"],
-        ])
+        ]
+        if nb_med is not None:
+            row += [
+                r["p50"] / max(float(nb_med["p50"][j]), 1e-6),
+                r["p90"] / max(float(nb_med["p90"][j]), 1e-6),
+                r["mean"] / max(float(nb_med["mean"][j]), 1e-6),
+                r["grad_mean"] / max(float(nb_med["grad_mean"][j]), 1e-6),
+                r["area"] / max(float(nb_med["area"][j]), 1e-6),
+            ]
+        rows.append(row)
     return np.asarray(rows, np.float32), keep
+
+
+def _neighbour_medians(raw, keep):
+    """每片模組的「最近 N 片」在各個量上的中位數。"""
+    cent = np.array([[raw[i]["cx"], raw[i]["cy"]] for i in keep], np.float32)
+    d2 = ((cent[:, None, :] - cent[None, :, :]) ** 2).sum(-1)
+    np.fill_diagonal(d2, np.inf)
+    k_nb = min(N_NEIGHBOURS, max(1, len(keep) - 1))
+    nn = np.argsort(d2, axis=1)[:, :k_nb]
+    nb_keys = ("p50", "p90", "mean", "grad_mean", "area")
+    vals = {k: np.array([raw[i][k] for i in keep], np.float32) for k in nb_keys}
+    return {
+        k: np.median(vals[k][nn], axis=1) if len(keep) > 1 else vals[k]
+        for k in nb_keys
+    }
 
 
 def label_quads(quads, gt_shapes, anomaly, iou_threshold=0.5):
