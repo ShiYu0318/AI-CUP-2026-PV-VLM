@@ -219,7 +219,7 @@ def _xseg_cross_clf_L3(root, train_indices):
     clf, th = fit_two_pass(root, train_indices, seg, ModuleClassifier)
     return Pipeline(
         segment=segment_fitted(seg),
-        classify=classify_by_model(clf, th, use_cross=True),
+        classify=classify_by_model(clf, th, cross_modalities=("IR",)),
         bank=medoid_bank(root, indices=train_indices),
         use_cross_modal=True,
         cross_modal_segment=True,

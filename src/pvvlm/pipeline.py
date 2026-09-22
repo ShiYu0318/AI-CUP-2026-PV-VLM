@@ -234,7 +234,7 @@ class Pipeline:
         return eo, ir
 
 
-def classify_by_model(clf, thresholds, use_neighbours=False, use_cross=False):
+def classify_by_model(clf, thresholds, use_neighbours=False, cross_modalities=()):
     """用 `ModuleClassifier` 的機率 + 分模態門檻決定 label。
 
     ⚠️ 提交格式**沒有 confidence 欄位**——每個送出的框都進 precision 分母。
@@ -249,8 +249,13 @@ def classify_by_model(clf, thresholds, use_neighbours=False, use_cross=False):
         if not quads:
             return []
         gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
-        X, keep = image_features(gray, quads, use_neighbours=use_neighbours,
-                                 cross=cross if use_cross else None)
+        # ⚠️ 跨模態特徵**只加在訓練時有加的那個模態**上。
+        #    2026-09-23 踩過：EO 的分類器用 18 維訓、推論時被餵 20 維，
+        #    sklearn 直接丟維度不合。旗標必須逐模態，不能是全域布林。
+        X, keep = image_features(
+            gray, quads, use_neighbours=use_neighbours,
+            cross=cross if modality in cross_modalities else None,
+        )
         labels = ["solar_panel"] * len(quads)
         if len(keep) == 0:
             return labels

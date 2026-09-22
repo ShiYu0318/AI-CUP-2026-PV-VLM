@@ -81,3 +81,54 @@ def test_unknown_modality_predicts_zero():
     clf = ModuleClassifier()
     p = clf.predict_proba(np.zeros((2, len(FEATURE_NAMES)), np.float32), "IR")
     assert (p == 0).all()
+
+
+def test_cross_features_are_appended_only_when_given():
+    """跨模態特徵是**逐模態**的旗標。
+
+    回歸測試：EO 的分類器用 18 維訓練，推論時若被餵 20 維會直接爆。
+    2026-09-23 真的寫錯過一次（全域布林旗標）。
+    """
+    from pvvlm.classify import feature_names
+
+    g = _gray()
+    X_none, _ = image_features(g, [SQ], cross=None)
+    X_zero, _ = image_features(g, [SQ], cross=0)
+    X_two, _ = image_features(g, [SQ], cross=2)
+    assert X_none.shape[1] == len(feature_names(False, False)) == 18
+    assert X_zero.shape[1] == X_two.shape[1] == len(feature_names(False, True)) == 20
+    # x_any / x_count
+    assert X_zero[0, -2] == 0.0 and X_zero[0, -1] == 0.0
+    assert X_two[0, -2] == 1.0 and X_two[0, -1] == 2.0
+
+
+def test_neighbour_and_cross_features_compose():
+    from pvvlm.classify import feature_names
+
+    X, _ = image_features(_gray(), [SQ, NEIGHBOUR], use_neighbours=True, cross=1)
+    assert X.shape[1] == len(feature_names(True, True)) == 25
+
+
+def test_classify_by_model_only_adds_cross_for_listed_modalities(tmp_path):
+    """`cross_modalities=("IR",)` 時 EO 不可以拿到跨模態欄位。"""
+    import cv2
+    import numpy as np
+
+    from pvvlm.classify import feature_names
+    from pvvlm.pipeline import classify_by_model
+
+    path = tmp_path / "x.png"
+    cv2.imwrite(str(path), _gray())
+
+    seen = {}
+
+    class Spy:
+        def predict_proba(self, X, modality):
+            seen[modality] = X.shape[1]
+            return np.zeros(len(X), np.float32)
+
+    fn = classify_by_model(Spy(), {"EO": 0.5, "IR": 0.5}, cross_modalities=("IR",))
+    fn(path, "EO", [SQ], cross=3)
+    fn(path, "IR", [SQ], cross=3)
+    assert seen["EO"] == len(feature_names(False, False))
+    assert seen["IR"] == len(feature_names(False, True))
