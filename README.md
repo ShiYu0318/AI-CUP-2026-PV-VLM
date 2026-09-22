@@ -53,6 +53,33 @@ BERTScore（`bert-base-chinese`、4-fold、無洩漏）的分數階梯：
 跨模態規則本身也是量出來的：IR hotspot 的「板體破裂」語意群
 **177/178** 在同 index 的 EO 影像有 crack；「內部隱裂」群 **0/161**。
 
+## 目前的管線
+
+```
+影像 ──▶ 前景門檻 ──▶ 連通區 ──▶ 切分 ──▶ 逐模組分類 ──▶ 根因模板檢索 ──▶ 提交檔
+             ▲            ▲         ▲            ▲              ▲
+             └────────────┴─────────┴────────────┴──────────────┘
+                    這五段的參數全部在**訓練折**上擬合
+```
+
+**分模態擬合的不只是參數，還有「用哪個演算法」**。實測兩個模態的最佳切分方法相反：
+
+| 切分方法 | EO | IR |
+|---|---:|---:|
+| 依估計單片尺寸均勻切格 | **0.6936** | 0.7447 |
+| 梯度峰切分 | 0.4659 | **0.8037** |
+
+EO 的面板有明顯的白色電池格線，梯度峰會切在格線上；IR 的面板平滑，
+唯一的強邊緣就是模組外框。`fit_segmenter()` 把方法選擇本身也做成擬合參數。
+
+**兩條跨模態捷徑**（都只吃管線自己的預測，不吃 GT）：
+
+1. **切分的尺寸錨點**——EO 的單片尺寸估計在「整張圖只有一個連通區」時會退化
+   （200 張裡有 40 張，佔 32.7% 的 GT 實例、recall≈0）。
+   IR 拍的是同一個場景，它切出來的片數是外部錨點（IR 偵測數 vs EO GT 數相關 **0.970**）。
+   ⚠️ 只在 EO 自己明顯失敗時才借用——無條件套用會把本來正確的影像弄壞。
+2. **根因的語意群**——EO 的 crack 預測決定 IR 該寫哪一群的理由。
+
 ## 設計原則
 
 ### 官方的尺還沒公布，所以只採納「在整族協定下都贏」的改動
@@ -108,10 +135,13 @@ python3 -m venv --system-site-packages .venv
 .venv/bin/python scripts/text_ladder.py --folds 4 --scorer bert
 
 # 4. 自駕實驗迴圈
-.venv/bin/python scripts/auto_loop.py --calibrate classic_floor --calibrate-runs 4  # 先校準 FLOOR
-.venv/bin/python scripts/auto_loop.py --queue classic_floor,classic_L1,classic_L3
+.venv/bin/python scripts/auto_loop.py --calibrate classic_floor --calibrate-runs 6  # 先校準 FLOOR
+.venv/bin/python scripts/auto_loop.py --queue-file cache/queue.txt --folds 4
 .venv/bin/python scripts/auto_loop.py --status
 .venv/bin/python -m pvvlm.experiment_log rank        # 增益 / 機器小時
+
+# 4b. 用真 BERTScore 量絕對分數（gate 平常跑毫秒級的代理指標）
+.venv/bin/python scripts/measure_bert.py --variant xseg_clf_L3
 
 # 5. 產生提交檔（含官方格式驗證）
 .venv/bin/python scripts/predict.py --check
@@ -131,6 +161,8 @@ src/pvvlm/
 ├── detect_classic.py  零訓練古典 CV 定位器（分數地板）
 ├── reasons.py         根因模板庫、語意分群、跨模態規則
 ├── text_score.py      BERTScore（批次配對矩陣）＋ char/bigram 代理指標
+├── classify.py        逐模組異常分類（18 維特徵：絕對 + 與同圖中位數的比值）
+├── train_classifier.py 分類器訓練流程（只吃訓練折）
 ├── pipeline.py        端到端管線（切分 / 分類 / 文字 三段可替換）
 ├── variants.py        管線變體登錄表 = 自駕迴圈的工作佇列
 └── experiment_log.py  實驗 CSV（含機器時間）＋ GATE_VERSION
@@ -139,6 +171,7 @@ scripts/
 ├── run_baselines.py   定位分地板 vs oracle 上界
 ├── text_ladder.py     根因文字分的分數階梯
 ├── evaluate.py        gate：整族協定下的端到端分數
+├── measure_bert.py    用真 BERTScore 量絕對分數
 ├── auto_loop.py       自駕迴圈：跑 → gate → 記錄 → commit
 └── predict.py         提交檔產生 + 官方格式驗證
 ```
