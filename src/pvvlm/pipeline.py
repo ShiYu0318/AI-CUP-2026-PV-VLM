@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .dataset import MODALITY_ANOMALY
-from .detect_classic import detect_panels
+from .detect_classic import detect_panels, detect_panels_grid
 from .reasons import build_bank, group_priors
 from .scoring import Prediction
 
@@ -42,6 +42,15 @@ def segment_tuned(thresholds, **kw):
 
     def _seg(image_path, modality):
         return detect_panels(image_path, threshold=thresholds.get(modality, 12), **kw)
+
+    return _seg
+
+
+def segment_grid(params):
+    """分模態的「門檻 + 均勻切格」切分器。`params` 是 {"EO": {...}, "IR": {...}}。"""
+
+    def _seg(image_path, modality):
+        return detect_panels_grid(image_path, **params[modality])
 
     return _seg
 

@@ -8,13 +8,14 @@ builder 收 `(root, train_indices)`，回傳一個 `Pipeline`。
 """
 from __future__ import annotations
 
-from .detect_classic import fit_threshold
+from .detect_classic import fit_segment_params, fit_threshold
 from .pipeline import (
     Pipeline,
     ReasonBank,
     classify_all_normal,
     medoid_bank,
     segment_classic,
+    segment_grid,
     segment_tuned,
 )
 
@@ -74,8 +75,24 @@ def _classic_thresh_fit(root, train_indices):
     )
 
 
+def _classic_grid_fit(root, train_indices):
+    """連通區依估計的單片尺寸**均勻切格**；門檻與 unit_q 一起在訓練折上擬合。
+
+    取代「偵測暗縫」那條已否證的路線（RESULTS.md §2.5）——
+    黏連連通區內部**沒有**暗縫，可用的訊號是尺寸不是接縫。
+    """
+    pr = {m: fit_segment_params(root, train_indices, m)[0] for m in ("EO", "IR")}
+    return Pipeline(
+        segment=segment_grid(pr),
+        classify=classify_all_normal,
+        bank=ReasonBank(),
+        use_cross_modal=False,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
+    "classic_grid_fit": _classic_grid_fit,
     "classic_L1": _classic_L1,
     "classic_L3": _classic_L3,
     "classic_thresh_fit": _classic_thresh_fit,
