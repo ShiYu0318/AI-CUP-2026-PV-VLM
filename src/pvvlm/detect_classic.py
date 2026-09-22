@@ -359,3 +359,291 @@ def fit_segment_params(root, indices, modality, thresholds=THRESHOLD_GRID,
         if s > best_s:
             best_q, best_s = q, s
     return {"threshold": best_th, "unit_q": best_q}, best_s
+
+
+def _rot_dims(cnt):
+    """輪廓的最小外接旋轉矩形的 (寬, 高, 角度)，寬恆 >= 高。"""
+    (cx, cy), (w, h), ang = cv2.minAreaRect(cnt)
+    if w < h:
+        w, h = h, w
+        ang += 90.0
+    return (cx, cy), (w, h), ang
+
+
+def detect_panels_grid_rot(image_path, threshold=DEFAULT_THRESHOLD, min_area=100,
+                           open_ksize=3, unit_q=0.35, max_split=12, min_fill=0.25,
+                           tighten=True):
+    """門檻 → 連通區 → **在旋轉正規化的座標裡切格** → 對應回原影像的四邊形。
+
+    為什麼要旋轉（RESULTS.md §2.8）
+    -------------------------------
+    `detect_panels_grid` 是在**軸對齊**的外框裡切格。模組有透視傾斜，
+    傾斜的一排模組其軸對齊外框會比實際大很多，均勻切格因此切在錯的位置。
+    這裡改成先用 `minAreaRect` 把連通區轉正、在轉正的座標裡切格、
+    再把每一格的四個角**轉回原影像**——輸出因此是傾斜的四邊形，
+    同時也讓 TIoU 的 `Ot`（吞掉隔壁）與 `Ct`（沒蓋滿）兩項都變好。
+    """
+    gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        raise FileNotFoundError(image_path)
+    mask = foreground_mask(gray, threshold, open_ksize)
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cnts = [c for c in cnts if cv2.contourArea(c) >= min_area]
+    if not cnts:
+        return []
+    rects = [_rot_dims(c) for c in cnts]
+    ws = np.array([r[1][0] for r in rects], np.float32)
+    hs = np.array([r[1][1] for r in rects], np.float32)
+    unit_w = float(np.quantile(ws, unit_q))
+    unit_h = float(np.quantile(hs, unit_q))
+
+    out = []
+    for cnt, ((cx, cy), (w, h), ang) in zip(cnts, rects):
+        nx = min(max_split, max(1, int(round(w / unit_w)))) if unit_w > 1 else 1
+        ny = min(max_split, max(1, int(round(h / unit_h)))) if unit_h > 1 else 1
+        if nx * ny <= 1:
+            out.append(quad_from_contour(cnt))
+            continue
+        # 轉正：把輪廓點旋轉到以 (cx, cy) 為心、長邊水平的座標
+        th = np.deg2rad(ang)
+        ca, sa = np.cos(-th), np.sin(-th)
+        pts = cnt.reshape(-1, 2).astype(np.float32) - (cx, cy)
+        rp = np.stack([pts[:, 0] * ca - pts[:, 1] * sa, pts[:, 0] * sa + pts[:, 1] * ca], 1)
+        x0, y0 = rp.min(0)
+        x1, y1 = rp.max(0)
+        # 在轉正座標裡均勻切格，並用「這一格裡有沒有輪廓點」當佔用判斷
+        gx = np.linspace(x0, x1, nx + 1)
+        gy = np.linspace(y0, y1, ny + 1)
+        col = np.clip(np.searchsorted(gx, rp[:, 0], "right") - 1, 0, nx - 1)
+        row = np.clip(np.searchsorted(gy, rp[:, 1], "right") - 1, 0, ny - 1)
+        occupied = set(zip(row.tolist(), col.tolist()))
+        ca2, sa2 = np.cos(th), np.sin(th)
+        # ⚠️ 收緊到遮罩是關鍵。第一版直接送出整個格子（沒有 tighten），
+        #    EO 從 0.6936 掉到 0.6130——格子含空白邊角，Ct/Ot 兩項都被罰。
+        #    軸對齊版之所以贏，靠的是「取格內遮罩的外接框」而不是「軸對齊」本身。
+        occ_mask = None
+        if tighten:
+            M = cv2.getRotationMatrix2D((float(cx), float(cy)), float(ang), 1.0)
+            M[0, 2] += -x0 - cx * 0 - (M[0, 0] * cx + M[0, 1] * cy) + cx  # 佔位，下面重算
+            # 直接用仿射把「以連通區為心的轉正座標」映射到一張小圖
+            W = int(np.ceil(x1 - x0)) + 2
+            H = int(np.ceil(y1 - y0)) + 2
+            A = np.array([[ca, -sa, -(ca * cx - sa * cy) - x0 + 1],
+                          [sa, ca, -(sa * cx + ca * cy) - y0 + 1]], np.float32)
+            comp = np.zeros(mask.shape, np.uint8)
+            cv2.drawContours(comp, [cnt], -1, 1, cv2.FILLED)
+            occ_mask = cv2.warpAffine(comp, A, (W, H), flags=cv2.INTER_NEAREST)
+        for r in range(ny):
+            for c in range(nx):
+                # 輪廓只描邊，內部格子沒有點——所以邊界格用 occupied 判斷，
+                # 內部格（不在最外圈）一律視為佔用。
+                edge = r in (0, ny - 1) or c in (0, nx - 1)
+                if edge and (r, c) not in occupied:
+                    continue
+                ax, bx, ay, by = gx[c], gx[c + 1], gy[r], gy[r + 1]
+                if occ_mask is not None:
+                    i0 = int(round(ay - y0)) + 1
+                    i1 = int(round(by - y0)) + 1
+                    j0 = int(round(ax - x0)) + 1
+                    j1 = int(round(bx - x0)) + 1
+                    sub = occ_mask[max(0, i0):max(0, i1), max(0, j0):max(0, j1)]
+                    if sub.size == 0 or sub.mean() < min_fill:
+                        continue
+                    ry = np.where(sub.any(1))[0]
+                    rx = np.where(sub.any(0))[0]
+                    if len(ry) < 2 or len(rx) < 2:
+                        continue
+                    ay = y0 + (i0 + int(ry[0]) - 1)
+                    by = y0 + (i0 + int(ry[-1]) + 1 - 1)
+                    ax = x0 + (j0 + int(rx[0]) - 1)
+                    bx = x0 + (j0 + int(rx[-1]) + 1 - 1)
+                corners = [(ax, ay), (bx, ay), (bx, by), (ax, by)]
+                out.append([
+                    (float(px * ca2 - py * sa2 + cx), float(px * sa2 + py * ca2 + cy))
+                    for px, py in corners
+                ])
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 梯度峰切分：用模組外框造成的強邊緣當切線
+# ---------------------------------------------------------------------------
+#
+# 這條路線解掉的是 `detect_panels_grid` 的一個**結構性**缺陷：
+# `_unit_size` 從「同一張圖的其他連通區」估單片尺寸，
+# 但整張圖只有**一個**連通區時，它會拿那個連通區自己當單位 → nx=ny=1 → 完全不切。
+# 實測 200 張 EO 裡有 **40 張**是這種狀況（例如 train_0012：GT 11 片、
+# 連通區 1 個 1556×1080、估出來的「單片」就是 1556×1080），
+# 而這 40 張貢獻了 32.7% 的 GT 實例、recall 幾乎是 0。
+#
+# 可用的訊號：**模組外框會造成很強的邊緣**，即使平均亮度剖面是平的。
+#   train_0020：梯度欄峰 [314, 393, 465, 535, 608, 680, ...]，間距 ≈72，GT 寬中位 74
+#   train_0012：梯度欄峰 [277, 865, 1377]，GT 的 x 邊界 278 / 868 / 1371
+#
+# ⚠️ **不要用自相關取週期。** 實測 train_0012 的自相關峰在 49，
+#    那是**電池格**的節距不是模組的（模組寬 515）。峰的位置是對的，週期不是。
+
+
+def _grad_cuts(profile, min_distance, prominence_frac=0.30):
+    """在一維梯度剖面上取顯著的峰，當作切線位置。
+
+    `prominence_frac` 是相對於 (max − median) 的比例——用相對值是因為
+    同一張圖裡近處與遠處模組的邊緣強度差很多。
+    """
+    from scipy.signal import find_peaks
+
+    p = np.asarray(profile, np.float32)
+    if p.size < 3 * min_distance:
+        return []
+    lo = float(np.median(p))
+    hi = float(p.max())
+    if hi <= lo:
+        return []
+    pk, _ = find_peaks(p, distance=max(2, int(min_distance)),
+                       prominence=prominence_frac * (hi - lo))
+    return [int(x) for x in pk if min_distance <= x <= len(p) - min_distance]
+
+
+def detect_panels_gradcut(image_path, threshold=DEFAULT_THRESHOLD, min_area=100,
+                          open_ksize=3, min_distance=14, prominence_frac=0.30,
+                          min_fill=0.25):
+    """門檻 → 連通區 → **用梯度峰當切線切格** → 四邊形。
+
+    與 `detect_panels_grid` 的差別：切線來自影像本身的邊緣，
+    不需要「同圖其他連通區」來校準尺寸，所以整張圖黏成一塊時仍然有效。
+    """
+    gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        raise FileNotFoundError(image_path)
+    g = gray.astype(np.float32)
+    mask = foreground_mask(gray, threshold, open_ksize)
+    gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3))
+    gy = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    out = []
+    for k in range(1, n):
+        x, y, w, h, a = stats[k]
+        if a < min_area:
+            continue
+        sm = (lab[y : y + h, x : x + w] == k)
+        cnt_col = np.maximum(sm.sum(0), 1)
+        cnt_row = np.maximum(sm.sum(1), 1)
+        col = (gx[y : y + h, x : x + w] * sm).sum(0) / cnt_col
+        row = (gy[y : y + h, x : x + w] * sm).sum(1) / cnt_row
+        xs = [0] + _grad_cuts(col, min_distance, prominence_frac) + [w]
+        ys = [0] + _grad_cuts(row, min_distance, prominence_frac) + [h]
+        if len(xs) == 2 and len(ys) == 2:
+            cnts, _ = cv2.findContours(sm.astype(np.uint8), cv2.RETR_EXTERNAL,
+                                       cv2.CHAIN_APPROX_SIMPLE)
+            if cnts:
+                q = quad_from_contour(max(cnts, key=cv2.contourArea))
+                out.append([(px + x, py + y) for px, py in q])
+            continue
+        for a0, b0 in zip(ys[:-1], ys[1:]):
+            for c0, d0 in zip(xs[:-1], xs[1:]):
+                sub = sm[a0:b0, c0:d0]
+                if sub.size == 0 or sub.mean() < min_fill:
+                    continue
+                ry = np.where(sub.any(1))[0]
+                rx = np.where(sub.any(0))[0]
+                if len(ry) < 2 or len(rx) < 2:
+                    continue
+                yy0, yy1 = a0 + int(ry[0]), a0 + int(ry[-1]) + 1
+                xx0, xx1 = c0 + int(rx[0]), c0 + int(rx[-1]) + 1
+                out.append([
+                    (float(x + xx0), float(y + yy0)), (float(x + xx1), float(y + yy0)),
+                    (float(x + xx1), float(y + yy1)), (float(x + xx0), float(y + yy1)),
+                ])
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 切分器的選擇也是擬合出來的
+# ---------------------------------------------------------------------------
+#
+# 實測（RESULTS.md §2.9）兩個模態的最佳切分方法**相反**：
+#
+#     方法          EO F      IR F
+#     尺寸切格     0.6936    0.7447
+#     梯度峰切分   0.4659    0.8037   ← IR 大勝、EO 慘敗
+#
+# 原因是 EO 的面板有明顯的**白色電池格線**，梯度峰會切在格線上；
+# IR 的面板平滑，唯一的強邊緣就是模組外框。
+# 所以 `fit_segment_params` 連「用哪個切分器」都一起在訓練折上挑。
+
+SEGMENTERS = {
+    "grid": lambda path, **kw: detect_panels_grid(path, **kw),
+    "gradcut": lambda path, **kw: detect_panels_gradcut(path, **kw),
+}
+
+#: 每個切分器自己的候選參數（與門檻一起搜尋）
+SEG_PARAM_GRID = {
+    "grid": [{"unit_q": q} for q in UNIT_Q_GRID],
+    "gradcut": [
+        {"prominence_frac": pf, "min_distance": md}
+        for pf in (0.15, 0.20, 0.30, 0.45)
+        for md in (8, 10, 16, 24)
+    ],
+}
+
+
+def segment_with(params, path):
+    """依 `params["method"]` 呼叫對應的切分器。"""
+    kw = {k: v for k, v in params.items() if k != "method"}
+    return SEGMENTERS[params["method"]](path, **kw)
+
+
+def fit_segmenter(root, indices, modality, thresholds=THRESHOLD_GRID,
+                  sample=50, seed=42):
+    """在**訓練折**上挑 (切分方法, 門檻, 該方法的參數)。
+
+    ⚠️ 只吃訓練折。三段式搜尋（先固定方法與參數掃門檻、再掃方法＋參數、
+       最後用選中的方法再掃一次門檻），因為門檻與方法有交互作用——
+       實測 IR 在「尺寸切格」下的最佳門檻是 100，換成「梯度切分」之後是 12。
+    """
+    import random
+
+    from .dataset import image_path, load_split
+    from .scoring import match_one_image
+
+    idx = sorted(indices)
+    rng = random.Random(seed)
+    if len(idx) > sample:
+        idx = rng.sample(idx, sample)
+    S = load_split(root, idx, modality=modality)
+    gts = {i: [s.points for s in S[(i, modality)].shapes] for i in idx}
+    paths = {i: image_path(root, i, modality) for i in idx}
+
+    def score(params):
+        r_sum = p_sum = 0.0
+        n_gt = n_det = 0
+        for i in idx:
+            dets = segment_with(params, paths[i])
+            _, rs, ps = match_one_image(gts[i], dets)
+            r_sum += rs
+            p_sum += ps
+            n_gt += len(gts[i])
+            n_det += len(dets)
+        r = r_sum / n_gt if n_gt else 0.0
+        p = p_sum / n_det if n_det else 0.0
+        return 2 * p * r / (p + r) if (p + r) > 0 else 0.0
+
+    best = {"method": "grid", "unit_q": 0.40, "threshold": thresholds[0]}
+    best_s = -1.0
+    for th in thresholds:
+        cand = dict(best, threshold=th)
+        s = score(cand)
+        if s > best_s:
+            best, best_s = cand, s
+    for method, grids in SEG_PARAM_GRID.items():
+        for extra in grids:
+            cand = {"method": method, "threshold": best["threshold"], **extra}
+            s = score(cand)
+            if s > best_s:
+                best, best_s = cand, s
+    for th in thresholds:
+        cand = dict(best, threshold=th)
+        s = score(cand)
+        if s > best_s:
+            best, best_s = cand, s
+    return best, best_s

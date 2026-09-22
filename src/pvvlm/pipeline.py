@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .dataset import MODALITY_ANOMALY
-from .detect_classic import detect_panels, detect_panels_grid
+from .detect_classic import detect_panels, detect_panels_grid, segment_with
 from .reasons import build_bank, group_priors
 from .scoring import Prediction
 
@@ -51,6 +51,20 @@ def segment_grid(params):
 
     def _seg(image_path, modality):
         return detect_panels_grid(image_path, **params[modality])
+
+    return _seg
+
+
+def segment_fitted(params):
+    """分模態的切分器，**連「用哪個切分器」都是擬合出來的**。
+
+    `params[modality]` 含 `method`（grid / gradcut）與該方法的參數。
+    實測兩個模態選到的方法相反——EO 的白色電池格線會騙過梯度切分，
+    IR 的面板平滑所以梯度切分大勝（RESULTS.md §2.9）。
+    """
+
+    def _seg(image_path, modality):
+        return segment_with(params[modality], image_path)
 
     return _seg
 

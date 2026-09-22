@@ -10,7 +10,7 @@ import numpy as np
 
 from .classify import ModuleClassifier, image_features, label_quads
 from .dataset import MODALITY_ANOMALY, image_path, load_split
-from .detect_classic import detect_panels_grid
+from .detect_classic import segment_with
 
 
 def collect(root, indices, modality, seg_params, limit=None):
@@ -20,7 +20,7 @@ def collect(root, indices, modality, seg_params, limit=None):
     Xs, ys = [], []
     for i in idx:
         p = image_path(root, i, modality)
-        quads = detect_panels_grid(p, **seg_params)
+        quads = segment_with(seg_params, p)
         if not quads:
             continue
         gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)

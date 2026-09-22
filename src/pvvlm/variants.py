@@ -9,7 +9,7 @@ builder 收 `(root, train_indices)`，回傳一個 `Pipeline`。
 from __future__ import annotations
 
 from .classify import ModuleClassifier
-from .detect_classic import fit_segment_params, fit_threshold
+from .detect_classic import fit_segment_params, fit_segmenter, fit_threshold
 from .pipeline import (
     Pipeline,
     ReasonBank,
@@ -17,6 +17,7 @@ from .pipeline import (
     medoid_bank,
     classify_by_model,
     segment_classic,
+    segment_fitted,
     segment_grid,
     segment_tuned,
 )
@@ -84,9 +85,10 @@ def _classic_grid_fit(root, train_indices):
     取代「偵測暗縫」那條已否證的路線（RESULTS.md §2.5）——
     黏連連通區內部**沒有**暗縫，可用的訊號是尺寸不是接縫。
     """
-    pr = {m: fit_segment_params(root, train_indices, m)[0] for m in ("EO", "IR")}
+    pr = {m: dict(fit_segment_params(root, train_indices, m)[0], method="grid")
+          for m in ("EO", "IR")}
     return Pipeline(
-        segment=segment_grid(pr),
+        segment=segment_fitted(pr),
         classify=classify_all_normal,
         bank=ReasonBank(),
         use_cross_modal=False,
@@ -94,7 +96,14 @@ def _classic_grid_fit(root, train_indices):
 
 
 def _fit_segmentation(root, train_indices):
-    return {m: fit_segment_params(root, train_indices, m)[0] for m in ("EO", "IR")}
+    """舊版：只挑門檻與 unit_q，切分器固定是「尺寸切格」。"""
+    return {m: dict(fit_segment_params(root, train_indices, m)[0], method="grid")
+            for m in ("EO", "IR")}
+
+
+def _fit_segmenter_choice(root, train_indices):
+    """新版：連「用哪個切分器」都在訓練折上挑。"""
+    return {m: fit_segmenter(root, train_indices, m)[0] for m in ("EO", "IR")}
 
 
 def _fit_classifier(root, train_indices, seg, **kw):
@@ -113,7 +122,7 @@ def _grid_clf(root, train_indices):
     seg = _fit_segmentation(root, train_indices)
     clf, th = _fit_classifier(root, train_indices, seg)
     return Pipeline(
-        segment=segment_grid(seg),
+        segment=segment_fitted(seg),
         classify=classify_by_model(clf, th),
         bank=ReasonBank(),
         use_cross_modal=False,
@@ -125,7 +134,19 @@ def _grid_clf_L3(root, train_indices):
     seg = _fit_segmentation(root, train_indices)
     clf, th = _fit_classifier(root, train_indices, seg)
     return Pipeline(
-        segment=segment_grid(seg),
+        segment=segment_fitted(seg),
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+    )
+
+
+def _seg_clf_L3(root, train_indices):
+    """擬合切分器（含方法選擇）＋ 逐模組分類器 ＋ 根因文字。"""
+    seg = _fit_segmenter_choice(root, train_indices)
+    clf, th = _fit_classifier(root, train_indices, seg)
+    return Pipeline(
+        segment=segment_fitted(seg),
         classify=classify_by_model(clf, th),
         bank=medoid_bank(root, indices=train_indices),
         use_cross_modal=True,
@@ -134,6 +155,7 @@ def _grid_clf_L3(root, train_indices):
 
 VARIANTS = {
     "classic_floor": _classic_no_text,
+    "seg_clf_L3": _seg_clf_L3,
     "grid_clf": _grid_clf,
     "grid_clf_L3": _grid_clf_L3,
     "classic_grid_fit": _classic_grid_fit,
