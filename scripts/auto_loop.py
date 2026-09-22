@@ -130,8 +130,6 @@ def data_key(folds, limit, text, root):
 def gate(result, production, floor, min_wins, key=None):
     """回傳 (passed, delta, wins, reason)。"""
     score = result["family_mean_total"]
-    if score != score:  # NaN（例如沒有任何異常預測，文字分算不出來）
-        score = result["family_mean_tiou"]
     if production is None:
         return True, None, None, "建立基準（沒有 production 可比）"
     if key is not None and production.get("data_key") not in (None, key):
@@ -178,8 +176,7 @@ def calibrate(variant, runs, folds, limit, text, root):
         if res is None:
             print(f"  seed {seed} 失敗，見 {log}")
             continue
-        s = res["family_mean_total"]
-        vals.append(s if s == s else res["family_mean_tiou"])
+        vals.append(res["family_mean_total"])
         print(f"  seed {seed}：{vals[-1]:.4f}")
     if len(vals) < 2:
         print("樣本不足，無法估標準差")
@@ -267,8 +264,6 @@ def main():
             res, st.get("production"), args.floor, args.min_wins, key=key
         )
         score = res["family_mean_total"]
-        if score != score:
-            score = res["family_mean_tiou"]
         print(f"   整族平均 {score:.4f}  {reason}  （{minutes:.1f} 分）")
 
         xlog.append(

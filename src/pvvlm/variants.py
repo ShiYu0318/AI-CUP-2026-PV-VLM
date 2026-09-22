@@ -8,16 +8,19 @@ builder 收 `(root, train_indices)`，回傳一個 `Pipeline`。
 """
 from __future__ import annotations
 
+from .classify import ModuleClassifier
 from .detect_classic import fit_segment_params, fit_threshold
 from .pipeline import (
     Pipeline,
     ReasonBank,
     classify_all_normal,
     medoid_bank,
+    classify_by_model,
     segment_classic,
     segment_grid,
     segment_tuned,
 )
+from .train_classifier import collect, fit_threshold_for_f1
 
 
 def _classic_no_text(root, train_indices):
@@ -90,8 +93,49 @@ def _classic_grid_fit(root, train_indices):
     )
 
 
+def _fit_segmentation(root, train_indices):
+    return {m: fit_segment_params(root, train_indices, m)[0] for m in ("EO", "IR")}
+
+
+def _fit_classifier(root, train_indices, seg, **kw):
+    """切分參數 → 蒐集逐模組樣本 → 訓練 → 在訓練折上挑機率門檻。"""
+    clf = ModuleClassifier(**kw)
+    th = {}
+    for m in ("EO", "IR"):
+        X, y = collect(root, train_indices, m, seg[m])
+        clf.fit(X, y, m)
+        th[m], _ = fit_threshold_for_f1(clf, X, y, m)
+    return clf, th
+
+
+def _grid_clf(root, train_indices):
+    """切格 ＋ **逐模組異常分類器**。不寫根因文字（量分類本身的貢獻）。"""
+    seg = _fit_segmentation(root, train_indices)
+    clf, th = _fit_classifier(root, train_indices, seg)
+    return Pipeline(
+        segment=segment_grid(seg),
+        classify=classify_by_model(clf, th),
+        bank=ReasonBank(),
+        use_cross_modal=False,
+    )
+
+
+def _grid_clf_L3(root, train_indices):
+    """切格 ＋ 分類器 ＋ 根因文字（L3：跨模態規則決定 IR 的語意群）。"""
+    seg = _fit_segmentation(root, train_indices)
+    clf, th = _fit_classifier(root, train_indices, seg)
+    return Pipeline(
+        segment=segment_grid(seg),
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
+    "grid_clf": _grid_clf,
+    "grid_clf_L3": _grid_clf_L3,
     "classic_grid_fit": _classic_grid_fit,
     "classic_L1": _classic_L1,
     "classic_L3": _classic_L3,

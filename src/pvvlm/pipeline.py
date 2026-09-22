@@ -184,3 +184,32 @@ class Pipeline:
         has_crack = any(p.label == "crack" for p in eo) if self.use_cross_modal else None
         ir = self.predict_image(ir_path, "IR", eo_has_crack=has_crack)
         return eo, ir
+
+
+def classify_by_model(clf, thresholds):
+    """用 `ModuleClassifier` 的機率 + 分模態門檻決定 label。
+
+    ⚠️ 提交格式**沒有 confidence 欄位**——每個送出的框都進 precision 分母。
+       所以門檻不是推論時的可調旋鈕，是必須在訓練折上決定好的參數。
+    """
+    import cv2
+
+    from .classify import image_features
+    from .dataset import MODALITY_ANOMALY
+
+    def _clf(image_path, modality, quads):
+        if not quads:
+            return []
+        gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+        X, keep = image_features(gray, quads)
+        labels = ["solar_panel"] * len(quads)
+        if len(keep) == 0:
+            return labels
+        p = clf.predict_proba(X, modality)
+        t = thresholds.get(modality, 0.5)
+        for j, k in enumerate(keep):
+            if p[j] >= t:
+                labels[k] = MODALITY_ANOMALY[modality]
+        return labels
+
+    return _clf

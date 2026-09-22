@@ -229,8 +229,13 @@ def evaluate(
         if protocol.image_reduce == "per_image" and per_image_f1
         else _reduce_classes(acc, protocol, classes)
     )
-    f1_text = sum(text_scores) / len(text_scores) if text_scores else float("nan")
-    total = 0.7 * f1_tiou + 0.3 * f1_text if text_scores else float("nan")
+    # ⚠️ 沒有配對到任何異常時，文字分是 **0 不是 NaN**。
+    #    2026-09-23 踩過：不寫理由的變體回報 NaN → gate 退回只比 F1_TIoU，
+    #    而有寫理由的變體回報 0.7·TIoU+0.3·TEXT——**兩把不同的尺相比**，
+    #    會憑空多出一個 +0.2 量級的假性增益。
+    #    競賽的實際行為也是這樣：沒配對到就是沒有文字分可拿。
+    f1_text = sum(text_scores) / len(text_scores) if text_scores else 0.0
+    total = 0.7 * f1_tiou + 0.3 * f1_text
     return {
         "F1": total,
         "F1_TIoU": f1_tiou,

@@ -1,0 +1,83 @@
+import numpy as np
+
+from pvvlm.classify import FEATURE_NAMES, ModuleClassifier, crop_features, image_features, label_quads
+from pvvlm.dataset import Shape
+
+SQ = [(0, 0), (10, 0), (10, 10), (0, 10)]
+NEIGHBOUR = [(20, 0), (30, 0), (30, 10), (20, 10)]
+
+
+def _gray(w=40, h=20, fill=100):
+    return np.full((h, w), fill, dtype=np.uint8)
+
+
+def test_crop_features_returns_every_declared_key():
+    f = crop_features(_gray(), SQ)
+    for k in ("p10", "p50", "p90", "mean", "std", "grad_mean", "area", "aspect", "cx", "cy", "fill"):
+        assert k in f
+
+
+def test_crop_features_rejects_degenerate_quad():
+    assert crop_features(_gray(), [(0, 0), (1, 0), (1, 1), (0, 1)]) is None
+
+
+def test_image_features_matrix_width_matches_feature_names():
+    X, keep = image_features(_gray(), [SQ, NEIGHBOUR])
+    assert X.shape == (2, len(FEATURE_NAMES))
+    assert keep == [0, 1]
+
+
+def test_relative_features_are_one_when_all_modules_are_identical():
+    """相對特徵是「除以同圖中位數」，所有模組一樣亮時必須是 1。"""
+    X, _ = image_features(_gray(), [SQ, NEIGHBOUR])
+    i = FEATURE_NAMES.index("rel_p50")
+    assert np.allclose(X[:, i], 1.0)
+
+
+def test_relative_features_flag_the_brighter_module():
+    """hotspot 的訊號：一片明顯比同圖其他片亮。"""
+    g = _gray(fill=100)
+    g[0:10, 20:30] = 200
+    X, _ = image_features(g, [SQ, NEIGHBOUR])
+    i = FEATURE_NAMES.index("rel_p50")
+    assert X[1, i] > X[0, i]
+
+
+def test_image_features_handles_no_valid_crops():
+    X, keep = image_features(_gray(), [])
+    assert X.shape[0] == 0 and keep == []
+
+
+def test_label_quads_uses_the_same_iou_rule_as_the_scorer():
+    gt = [Shape("crack", SQ, "裂了"), Shape("solar_panel", NEIGHBOUR, None)]
+    y = label_quads([SQ, NEIGHBOUR], gt, "crack")
+    assert y.tolist() == [1, 0]
+
+
+def test_label_quads_ignores_a_box_below_the_iou_threshold():
+    far = [(0, 0), (4, 0), (4, 10), (0, 10)]  # IoU = 0.4
+    y = label_quads([far], [Shape("crack", SQ, "裂了")], "crack")
+    assert y.tolist() == [0]
+
+
+def test_classifier_with_one_class_predicts_all_zero():
+    """訓練折裡某個模態完全沒有異常時，不能爆炸，要回傳全 0。"""
+    clf = ModuleClassifier().fit(np.zeros((5, len(FEATURE_NAMES)), np.float32),
+                                 np.zeros(5, np.int64), "EO")
+    p = clf.predict_proba(np.zeros((3, len(FEATURE_NAMES)), np.float32), "EO")
+    assert p.shape == (3,) and (p == 0).all()
+
+
+def test_classifier_separates_a_trivially_separable_signal():
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(400, len(FEATURE_NAMES))).astype(np.float32)
+    y = (X[:, FEATURE_NAMES.index("rel_p90")] > 1.0).astype(np.int64)
+    clf = ModuleClassifier().fit(X, y, "IR")
+    p = clf.predict_proba(X, "IR")
+    assert p[y == 1].mean() > p[y == 0].mean() + 0.3
+
+
+def test_unknown_modality_predicts_zero():
+    clf = ModuleClassifier()
+    p = clf.predict_proba(np.zeros((2, len(FEATURE_NAMES)), np.float32), "IR")
+    assert (p == 0).all()

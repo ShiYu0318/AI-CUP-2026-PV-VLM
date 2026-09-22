@@ -32,7 +32,12 @@ import time
 from datetime import datetime
 
 #: 換量測協定就 bump。見上面的說明。
-GATE_VERSION = "2026-09-22.tiou-family-v1"
+GATE_VERSION = "2026-09-23.total-f1-v2"
+#: 版本歷史（換版就等於換尺，舊基準一律作廢）
+#:   2026-09-22.tiou-family-v1  整族 TIoU 協定；沒有文字分的變體回報 F1_TIoU
+#:   2026-09-23.total-f1-v2     一律回報 0.7·TIoU + 0.3·TEXT，未配對的文字分算 0。
+#:                              v1 下「不寫理由」與「有寫理由」的變體是兩把尺，
+#:                              相比會憑空多出 +0.2 量級的假性增益。
 
 FIELDS = (
     "date",

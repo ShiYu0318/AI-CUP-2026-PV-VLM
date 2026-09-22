@@ -85,10 +85,11 @@ def main():
             for p in PROTOCOL_FAMILY:
                 r = evaluate(gt, pred, p, text_fn)
                 per_proto[p.name].append(r["F1_TIoU"])
-                if r["F1_TEXT"] == r["F1_TEXT"]:  # not NaN
-                    per_total[p.name].append(r["F1"])
-                    if p is PROTOCOL_FAMILY[0]:
-                        text_vals.append(r["F1_TEXT"])
+                # 文字分沒配對到時是 0（見 scoring.evaluate 的註解），
+                # 所以每個變體一律回報同一把尺：0.7·TIoU + 0.3·TEXT。
+                per_total[p.name].append(r["F1"])
+                if p is PROTOCOL_FAMILY[0]:
+                    text_vals.append(r["F1_TEXT"])
 
     fam_mean = statistics.fmean(statistics.fmean(v) for v in per_proto.values())
     fam_total = (
