@@ -1,0 +1,13 @@
+/docs/
+/train_set/
+/test_set/
+/artifacts/
+/cache/
+/runs/
+/notebooks/
+.DS_Store
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+.pytest_cache/
