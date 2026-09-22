@@ -38,13 +38,15 @@ def _orient(poly) -> Poly:
     return p if signed_area(p) > 0 else p[::-1]
 
 
-def intersect_area(subject, clip) -> float:
-    """凸多邊形交集面積（Sutherland–Hodgman）。
+def intersect_poly(subject, clip) -> Poly:
+    """凸多邊形交集**多邊形**（Sutherland–Hodgman）。
 
     subject 非凸時結果不保證正確；本競賽的標註都是模組外框，實務上沒有凹多邊形。
+    回傳多邊形（而不是只回面積）是為了支援三方相交 `a ∩ b ∩ c`，
+    評分器的 TIoU-Precision 需要它。
     """
     if len(subject) < 3 or len(clip) < 3:
-        return 0.0
+        return []
     out = _orient(subject)
     cl = _orient(clip)
     n = len(cl)
@@ -53,7 +55,7 @@ def intersect_area(subject, clip) -> float:
         bx, by = cl[(i + 1) % n]
         inp, out = out, []
         if not inp:
-            return 0.0
+            return []
         ex, ey = bx - ax, by - ay
         # 環繞方向統一成 signed_area > 0 之後，「內側」是 cross >= 0 的那一側。
         # ⚠️ 這個正負號就是第一版的 bug：影像座標 y 向下，直覺會寫反。
@@ -72,7 +74,17 @@ def intersect_area(subject, clip) -> float:
                 t = ss / (ss - se)
                 out.append((s[0] + t * (e[0] - s[0]), s[1] + t * (e[1] - s[1])))
             s, ss = e, se
-    return area(out) if len(out) >= 3 else 0.0
+    return out if len(out) >= 3 else []
+
+
+def intersect_area(subject, clip) -> float:
+    return area(intersect_poly(subject, clip))
+
+
+def intersect_area3(a, b, c) -> float:
+    """area(a ∩ b ∩ c)。凸多邊形的交集仍是凸多邊形，所以裁剪兩次即可。"""
+    ab = intersect_poly(a, b)
+    return area(intersect_poly(ab, c)) if len(ab) >= 3 else 0.0
 
 
 def iou(a, b) -> float:
