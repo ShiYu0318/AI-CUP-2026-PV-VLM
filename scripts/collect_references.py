@@ -38,9 +38,12 @@ GH_RE = re.compile(r'https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
 #: 範本佔位、自己的 repo、套件索引——不是參考資料
 JUNK = {
     "https://github.com/",
-    "https://www.kaggle.com/code/<owner>/<slug>",
     "https://download.pytorch.org/whl/cu124",
 }
+#: 以這些開頭的一律丟掉。⚠️ 用前綴而不是完整字串：
+#: URL 的擷取正規式會在 `>` 斷開，所以 `.../code/<owner>/<slug>` 實際抽到的是
+#: `.../code/<owner`——用完整字串比對會漏掉。
+JUNK_PREFIX = ("https://www.kaggle.com/code/<",)
 
 #: markdown 連結文字是這些泛稱時，改用從 URL 推導的名稱
 GENERIC = {
@@ -66,7 +69,8 @@ def scan_docs(roots):
                 info[u]["scopes"].add(scope)
             for u in URL_RE.findall(txt):
                 info[u.rstrip(".,;:")]["scopes"].add(scope)
-    return {u: v for u, v in info.items() if u not in JUNK}
+    return {u: v for u, v in info.items()
+            if u not in JUNK and not u.startswith(JUNK_PREFIX)}
 
 
 def fetch(url, cache):
@@ -127,6 +131,28 @@ def url_label(u):
     return u.split("//", 1)[-1].split("?")[0].rstrip("/")
 
 
+def is_alive(status):
+    """⚠️ 3xx 是重導、403 是反爬蟲擋 curl——兩者都不是「連結壞了」。
+    只有 4xx（403 除外）與 5xx、以及連不上（000）才算失效。"""
+    return status is None or status.startswith("2") or status.startswith("3") or status == "403"
+
+
+def alive(url, cache):
+    """回傳 HTTP 狀態碼字串；結果快取，重跑不重打。"""
+    key = os.path.join(cache, "status_" + re.sub(r"[^A-Za-z0-9]", "_", url)[:110] + ".txt")
+    if os.path.exists(key):
+        return open(key).read().strip()
+    try:
+        out = subprocess.run(
+            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "15", url],
+            capture_output=True, timeout=25).stdout.decode().strip()
+    except Exception:
+        out = "000"
+    os.makedirs(cache, exist_ok=True)
+    open(key, "w").write(out)
+    return out
+
+
 def kind(u):
     if "github.com" in u:
         return "github"
@@ -149,6 +175,10 @@ def main():
                     help="每個是 <路徑>:<標記>，例如 ../AI-CUP-2026-GO:圍棋")
     ap.add_argument("--out", required=True)
     ap.add_argument("--cache", default="cache/refpages")
+    ap.add_argument("--verify", action="store_true",
+                    help="檢查每個連結是否還活著，死連結會被標出來。"
+                         "⚠️ 死連結不會被移除——它仍然是『文件裡引用過的東西』，"
+                         "抹掉會讓人以為從來沒引用過")
     args = ap.parse_args()
 
     roots = [tuple(r.rsplit(":", 1)) for r in args.roots]
@@ -167,8 +197,20 @@ def main():
             "scopes": sorted(v["scopes"]),
             "repos": m.get("repos", []),
             "kind": kind(u),
+            "status": None,
         })
     items.sort(key=lambda x: x["label"].lower())
+
+    dead = []
+    if args.verify:
+        for x in items:
+            x["status"] = alive(x["url"], args.cache)
+            for g in x["repos"]:
+                st = alive(g, args.cache)
+                if not is_alive(st):
+                    dead.append((g, st, x["label"]))
+            if not is_alive(x["status"]):
+                dead.append((x["url"], x["status"], x["label"]))
 
     n_repo = len({g for x in items for g in x["repos"]})
     scopes = sorted({s for x in items for s in x["scopes"]})
@@ -177,6 +219,14 @@ def main():
          "> **只收錄文件裡真實出現過的連結**，沒有補充、沒有推測。",
          "> 標 `↳ 論文附的程式` 的是**掃論文頁面才挖出來的**，原本不在任何文件裡。", "",
          f"**{len(items)} 個連結** ＋ **{n_repo} 個從論文裡挖出來的 repo**", ""]
+    if args.verify:
+        L += [f"連結存活檢查：**{len(items) + n_repo - len(dead)} / {len(items) + n_repo} 可連**", ""]
+        if dead:
+            L += ["⚠️ **以下連結已失效**（仍保留在清單裡——"
+                  "它們是文件裡引用過的東西，抹掉會讓人以為從來沒引用過）：", ""]
+            for u, st, lab in sorted(set(dead)):
+                L.append(f"- `{st}` [{lab}]({u})")
+            L.append("")
 
     def block(title, sel):
         rows = [x for x in items if sel(x)]
@@ -186,7 +236,8 @@ def main():
         L.append("")
         for x in rows:
             tag = " `[" + "＋".join(x["scopes"]) + "]`" if len(scopes) > 1 else ""
-            L.append(f"- [{x['label']}]({x['url']}){tag}")
+            mark = "" if x["status"] is None or is_alive(x["status"]) else " ⚠️失效"
+            L.append(f"- [{x['label']}]({x['url']}){tag}{mark}")
             for g in x["repos"]:
                 L.append(f"  - ↳ 論文附的程式：<{g}>")
         L.append("")
