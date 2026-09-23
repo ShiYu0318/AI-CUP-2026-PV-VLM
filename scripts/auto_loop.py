@@ -56,16 +56,17 @@ from pvvlm.scoring import PROTOCOL_FAMILY
 from pvvlm.variants import VARIANTS
 
 STATE_PATH = os.path.join("cache", "loop_state.json")
-#: 2026-09-22 用 `--calibrate classic_floor --calibrate-runs 6 --folds 4` 量到的
-#: 切分 seed 標準差是 **0.0003**，故 FLOOR = 2×std = 0.0005。
+#: 2026-09-23 用 `--calibrate grid_clf --calibrate-runs 4 --calibrate-what clf --folds 4`
+#: 量到的**分類器 seed** 標準差是 **0.0008**，故 FLOOR = 2×std = **0.0015**。
 #:
-#: ⚠️ **這個數字只涵蓋「切分雜訊」，而且它天生就很小**：
-#:    k-fold 下每個 index 恰好進一次驗證折，pooled 分數本來就幾乎與 seed 無關，
-#:    變動的只有「哪些影像跟哪些影像一起當訓練折」。
-#:    **訓練式的變體會多一份權重初始化雜訊，量級通常大一到兩個數量級。**
-#:    加入第一個會訓練的變體時，必須用它自己的訓練 seed 重跑 `--calibrate`，
-#:    並把 FLOOR 改成那個值。用 0.0005 去 gate 一個訓練模型會放行雜訊。
-DEFAULT_FLOOR = 0.0005
+#:     切分 seed 的標準差   0.0003（classic_floor，6 個 seed）
+#:     分類器 seed 的標準差 0.0008（grid_clf，4 個 seed）← 大 2.7 倍
+#:
+#: ⚠️ 切分 seed 的數字**天生偏小**：k-fold 下每個 index 恰好進一次驗證折，
+#:    pooled 分數本來就幾乎與它無關。訓練式變體真正的雜訊來自**權重初始化**。
+#:    用 0.0005 去 gate 一個訓練模型會放行雜訊——**2026-09-23 真的放行了一個**
+#:    （`xseg_nb_clf_L3` 的 +0.0005 剛好等於舊 FLOOR，見 RESULTS.md）。
+DEFAULT_FLOOR = 0.0015
 #: 六把尺裡至少要有幾把不變差
 DEFAULT_MIN_WINS = 5
 
@@ -213,8 +214,7 @@ def main():
     if args.status:
         prod = st.get("production")
         print(f"GATE_VERSION = {xlog.GATE_VERSION}")
-        print(f"FLOOR        = {args.floor}"
-              f"（切分雜訊 2×std；⚠️ 訓練式變體要用自己的訓練 seed 重量）")
+        print(f"FLOOR        = {args.floor}  (2×std of the classifier seed)")
         if prod:
             print(f"production   = {prod['variant']}  {prod['score']:.4f}")
             print(f"量測設定     = {prod.get('data_key', '（舊紀錄，未記）')}")
