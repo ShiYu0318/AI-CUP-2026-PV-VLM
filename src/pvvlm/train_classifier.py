@@ -112,7 +112,7 @@ def predict_eo_cracks(root, indices, seg_eo, clf, threshold, use_neighbours=Fals
 
 def fit_threshold_end_to_end(root, indices, modality, seg_params, clf,
                              grid=None, sample=200, seed=42, use_neighbours=False,
-                             cross=None):
+                             cross=None, refiner=None):
     """挑讓**端到端 macro F1_TIoU** 最大的機率門檻，而不是 crop 層級 F1。
 
     為什麼兩者不同
@@ -147,6 +147,9 @@ def fit_threshold_end_to_end(root, indices, modality, seg_params, clf,
             cached.append((key, [], np.zeros(0, np.float32)))
             continue
         gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        if refiner is not None:
+            # ⚠️ 門檻必須在**精修後**的框上挑——那才是實際會被計分的框
+            quads = refiner.refine(gray, quads, modality, cv2)
         X, keep = image_features(gray, quads, use_neighbours=use_neighbours,
                                  cross=None if cross is None else cross.get(i, 0))
         kq = [quads[k] for k in keep]

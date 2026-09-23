@@ -364,9 +364,40 @@ def _refine_anom_clf_L3(root, train_indices, seed=0):
     )
 
 
+def _refine_e2e_clf_L3(root, train_indices, seed=0):
+    """`refine_clf_L3` ＋ 分類器門檻**對齊端到端 macro F1**（不是 crop 層級 F1）。
+
+    為什麼針對的是 `hotspot`（RESULTS.md §7.6）
+    -------------------------------------------
+    現行 production 的 `hotspot` 是 **P=0.895 / R=0.703**——
+    precision 三類最高、recall 三類最低。**它在漏檢，不是框不準。**
+
+    crop 層級的 F1 把「多送一個異常框」只算成異常類的一個 FP，
+    但實際計分時它同時讓 `solar_panel` 少一個 TP。兩者的最佳門檻因此不同，
+    而 macro 下 `hotspot` 佔 1/3 的分數、`solar_panel` 也佔 1/3。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    ref = _fit_refiner(root, train_indices, seg, seed=seed)
+    clf = ModuleClassifier(random_state=seed)
+    th = {}
+    for m in ("EO", "IR"):
+        X, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        clf.fit(X, y, m)
+        th[m], _ = fit_threshold_end_to_end(root, train_indices, m, seg[m], clf,
+                                            refiner=ref)
+    return Pipeline(
+        segment=segment_refined(seg, ref),
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
+    "refine_e2e_clf_L3": _refine_e2e_clf_L3,
     "refine_clf_L3": _refine_clf_L3,
     "refine_iou_clf_L3": _refine_iou_clf_L3,
     "refine_v2_clf_L3": _refine_v2_clf_L3,
