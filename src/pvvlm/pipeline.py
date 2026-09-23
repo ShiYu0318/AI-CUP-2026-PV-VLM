@@ -294,3 +294,53 @@ def classify_by_model(clf, thresholds, neighbour_modalities=(), cross_modalities
         return labels
 
     return _clf
+
+
+def classify_by_blend(blend, thresholds, neighbour_modalities=(), cross_modalities=()):
+    """GBDT（手工特徵）＋ CNN（crop）的機率平均當分類器。
+
+    ⚠️ 兩個成分吃不同的輸入，所以這裡要把同一批 quad 各算一次特徵。
+       crop 取樣失敗的框在 CNN 側會缺席，所以只對兩側都有的框做混合。
+    """
+    import cv2
+
+    from .classify import image_features
+    from .dataset import MODALITY_ANOMALY
+    from .refine import make_sample
+
+    def _clf(image_path, modality, quads, cross=None):
+        if not quads:
+            return []
+        gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+        X, keep = image_features(
+            gray, quads,
+            use_neighbours=modality in neighbour_modalities,
+            cross=cross if modality in cross_modalities else None,
+        )
+        labels = ["solar_panel"] * len(quads)
+        if len(keep) == 0:
+            return labels
+        crops, ok = [], []
+        for j, k in enumerate(keep):
+            s = make_sample(gray, quads[k], cv2)
+            if s is None:
+                continue
+            crops.append(s[0])
+            ok.append(j)
+        if not crops:
+            p = blend.gbdt.predict_proba(X, modality)
+        else:
+            import numpy as np
+
+            p = blend.gbdt.predict_proba(X, modality)
+            pc = blend.cnn.predict_proba(np.stack(crops), modality)
+            p = p.copy()
+            for j, idx in enumerate(ok):
+                p[idx] = (1.0 - blend.weight) * p[idx] + blend.weight * pc[j]
+        t = thresholds.get(modality, 0.5)
+        for j, k in enumerate(keep):
+            if p[j] >= t:
+                labels[k] = MODALITY_ANOMALY[modality]
+        return labels
+
+    return _clf

@@ -20,11 +20,13 @@ from .detect_classic import (
     fit_segmenter,
     fit_threshold,
 )
+from .crop_clf import BlendedClassifier, CropClassifier, build_crop_dataset
 from .pipeline import (
     Pipeline,
     ReasonBank,
     classify_all_normal,
     medoid_bank,
+    classify_by_blend,
     classify_by_model,
     segment_classic,
     segment_fitted,
@@ -478,9 +480,62 @@ def _refine_ens_clf_L3(root, train_indices, seed=0):
     )
 
 
+def _blend_threshold(blend, X_feat, X_crop, y, modality, grid=None):
+    """在訓練折上挑混合機率的門檻（與 `fit_threshold_for_f1` 同一個目標）。"""
+    import numpy as np
+
+    grid = grid if grid is not None else np.arange(0.05, 0.96, 0.05)
+    if len(y) == 0 or len(np.unique(y)) < 2:
+        return 0.5
+    p = blend.predict_proba_pair(X_feat, X_crop, modality)
+    best, bs = 0.5, -1.0
+    for t in grid:
+        pred = p >= t
+        tp = int((pred & (y == 1)).sum())
+        fp = int((pred & (y == 0)).sum())
+        fn = int((~pred & (y == 1)).sum())
+        f = 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else 0.0
+        if f > bs:
+            best, bs = float(t), f
+    return best
+
+
+def _refine_cnnclf_L3(root, train_indices, seed=0):
+    """`refine_clf_L3` ＋ **crop CNN 分類器與 GBDT 的機率平均**。
+
+    切分那一側的歷史：六個古典嘗試全敗之後，一個 48×48 的小 CNN 一次拿到 +0.0042。
+    分類這一側連續五個手工特徵的改動失敗，還沒試過同一招。
+
+    ⚠️ 做成**集成成分**而不是取代——兩者看的東西不同：
+       GBDT 吃亮度分位數與梯度統計（聚合量），CNN 吃 crop 的空間排列
+       （熱斑的形狀、裂紋的走向）。錯誤來源不同才是集成的理由。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    ref = _fit_refiner(root, train_indices, seg, seed=seed)
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], refiner=ref)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        n = min(len(Xf), len(Xc))
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+    return Pipeline(
+        segment=segment_refined(seg, ref),
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
+    "refine_cnnclf_L3": _refine_cnnclf_L3,
     "refine_ens_clf_L3": _refine_ens_clf_L3,
     "refine_iter_clf_L3": _refine_iter_clf_L3,
     "refine_irnb_clf_L3": _refine_irnb_clf_L3,

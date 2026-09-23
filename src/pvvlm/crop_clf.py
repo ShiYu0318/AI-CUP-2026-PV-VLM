@@ -1,0 +1,151 @@
+"""逐模組 crop 的小 CNN 分類器，與手工特徵的 GBDT 互補。
+
+為什麼試這個（RESULTS.md §8.1）
+-------------------------------
+`refine_clf_L3` 之後連續五個改動失敗（擾動增強、GIoU、異常過採樣、
+端到端門檻、IR 鄰居特徵），全部都是在**手工特徵**這一側做文章。
+
+但切分那一側的歷史給了一個明確的提示：**六個古典嘗試全敗之後，
+一個 48×48 的小 CNN 一次就拿到 +0.0042**。分類這一側還沒試過同一招。
+
+而且分類確實還有空間——逐類看（RESULTS.md §7.6）：
+
+    hotspot   現行 recall 0.703   oracle 分類的 recall 0.820   → 分類丟掉 0.117
+
+⚠️ 這裡刻意做成**集成成分**而不是取代。判斷一個成分值不值得加，
+   本專案的標準是「它看到了別人看不到的什麼」：
+   GBDT 吃的是亮度分位數與梯度統計（**聚合量**），
+   CNN 吃的是 crop 的**空間排列**——熱斑的形狀、裂紋的走向。
+   兩者的錯誤來源不同，這才是集成的理由。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from .refine import CROP, make_sample, pick_device
+
+
+def build_crop_model(width=24):
+    import torch.nn as nn
+
+    def blk(i, o):
+        return nn.Sequential(nn.Conv2d(i, o, 3, padding=1), nn.BatchNorm2d(o),
+                             nn.ReLU(inplace=True), nn.MaxPool2d(2))
+
+    w1, w2, w3 = width, width * 2, width * 4
+    return nn.Sequential(
+        blk(1, w1), blk(w1, w2), blk(w2, w3),
+        nn.AdaptiveAvgPool2d(1), nn.Flatten(),
+        nn.Linear(w3, 64), nn.ReLU(inplace=True), nn.Dropout(0.2), nn.Linear(64, 1),
+    )
+
+
+def build_crop_dataset(root, indices, modality, seg_params, refiner=None):
+    """(crops, labels)。標籤與 `label_quads` 用同一條 IoU>0.5 規則。"""
+    import cv2
+
+    from .classify import label_quads
+    from .dataset import MODALITY_ANOMALY, image_path, load_split
+    from .detect_classic import segment_with
+
+    idx = sorted(indices)
+    S = load_split(root, idx, modality=modality)
+    an = MODALITY_ANOMALY[modality]
+    Xs, ys = [], []
+    for i in idx:
+        p = image_path(root, i, modality)
+        quads = segment_with(seg_params, p)
+        if not quads:
+            continue
+        gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        if refiner is not None:
+            quads = refiner.refine(gray, quads, modality, cv2)
+        y = label_quads(quads, S[(i, modality)].shapes, an)
+        for q, lab in zip(quads, y):
+            s = make_sample(gray, q, cv2)
+            if s is None:
+                continue
+            Xs.append(s[0])
+            ys.append(int(lab))
+    if not Xs:
+        return np.zeros((0, CROP, CROP), np.float32), np.zeros(0, np.int64)
+    return np.stack(Xs), np.asarray(ys, np.int64)
+
+
+class CropClassifier:
+    """每個模態一個小 CNN，輸出「這片是異常」的機率。"""
+
+    def __init__(self, epochs=10, batch=256, lr=2e-3, device="auto", seed=0, width=24):
+        self.models = {}
+        self.epochs = epochs
+        self.batch = batch
+        self.lr = lr
+        self.device = pick_device(device)
+        self.seed = seed
+        self.width = width
+
+    def fit(self, X, y, modality):
+        import torch
+
+        pos = int(y.sum())
+        if len(X) < 64 or pos == 0 or pos == len(y):
+            self.models[modality] = None
+            return self
+        torch.manual_seed(self.seed)
+        m = build_crop_model(self.width).to(self.device)
+        opt = torch.optim.AdamW(m.parameters(), lr=self.lr, weight_decay=1e-4)
+        # ⚠️ 正樣本只佔 ~1.4%。不加權的話模型會全部猜負、損失還很低。
+        pw = torch.tensor([(len(y) - pos) / pos], dtype=torch.float32, device=self.device)
+        lossf = torch.nn.BCEWithLogitsLoss(pos_weight=pw)
+        xt = torch.from_numpy(X).unsqueeze(1)
+        yt = torch.from_numpy(y.astype(np.float32)).unsqueeze(1)
+        n = len(xt)
+        steps = max(1, self.epochs * ((n + self.batch - 1) // self.batch))
+        sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=self.lr, total_steps=steps)
+        g = torch.Generator().manual_seed(self.seed)
+        m.train()
+        for _ in range(self.epochs):
+            perm = torch.randperm(n, generator=g)
+            for k in range(0, n, self.batch):
+                sel = perm[k : k + self.batch]
+                opt.zero_grad()
+                loss = lossf(m(xt[sel].to(self.device)), yt[sel].to(self.device))
+                loss.backward()
+                opt.step()
+                sched.step()
+        m.eval()
+        self.models[modality] = m
+        return self
+
+    def predict_proba(self, X, modality):
+        import torch
+
+        m = self.models.get(modality)
+        if m is None or len(X) == 0:
+            return np.zeros(len(X), np.float32)
+        out = []
+        with torch.no_grad():
+            xt = torch.from_numpy(X).unsqueeze(1)
+            for k in range(0, len(xt), 512):
+                out.append(torch.sigmoid(m(xt[k : k + 512].to(self.device))).cpu().numpy())
+        return np.concatenate(out).reshape(-1).astype(np.float32)
+
+
+class BlendedClassifier:
+    """GBDT（手工特徵）與 CNN（crop）的機率平均。
+
+    ⚠️ 兩個成分吃的是**不同的輸入**，所以 `predict_proba` 需要兩份資料。
+       管線那一側用 `classify_by_blend` 把它們接起來。
+    """
+
+    def __init__(self, gbdt, cnn, weight=0.5):
+        self.gbdt = gbdt
+        self.cnn = cnn
+        self.weight = weight
+
+    def predict_proba_pair(self, X_feat, X_crop, modality):
+        a = self.gbdt.predict_proba(X_feat, modality)
+        b = self.cnn.predict_proba(X_crop, modality)
+        if len(a) != len(b):
+            return a
+        return (1.0 - self.weight) * a + self.weight * b
