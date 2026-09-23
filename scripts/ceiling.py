@@ -37,7 +37,11 @@ def oracle_labels(quads, shapes, anomaly, thr=0.5):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="train_set")
-    ap.add_argument("--folds", type=int, default=2)
+    ap.add_argument("--folds", type=int, default=4,
+                    help="⚠️ **必須與 gate 相同**（預設 4）。"
+                         "2 折的每個模型只看得到一半訓練資料，量出來的『上界』"
+                         "會低於 4 折的實際分數——2026-09-24 真的發生過："
+                         "solar_panel 的 2 折 oracle 上界 0.8499 低於 4 折實測 0.8618")
     ap.add_argument("--refine", action="store_true",
                     help="切分也套上學習式四角精修（= 現行 production 的切分）。"
                          "⚠️ 不加這個旗標量到的是**已經下線的**切分器的上界，"
@@ -133,6 +137,8 @@ def main():
     print(
         "\n讀法：『oracle 分類 + 現行切分』減掉現行 production 的 F1_TIoU"
         "\n      = 分類還剩多少空間；剩得少就把力氣轉去切分。"
+        f"\n⚠️ 這份上界是用 {args.folds} 折量的——"
+        "拿它跟 gate 的分數比之前，先確認兩邊的折數一樣。"
     )
 
 
