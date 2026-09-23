@@ -28,9 +28,11 @@ from .pipeline import (
     classify_by_model,
     segment_classic,
     segment_fitted,
+    segment_refined,
     segment_grid,
     segment_tuned,
 )
+from .refine import CornerRefiner, build_dataset
 from .train_classifier import (
     collect,
     fit_threshold_end_to_end,
@@ -251,8 +253,47 @@ def _xseg_e2e_clf_L3(root, train_indices, seed=0):
     )
 
 
+def _fit_refiner(root, train_indices, seg, seed=0, epochs=8):
+    """在訓練折上訓練四角精修模型（每個模態一個）。"""
+    ref = CornerRefiner(epochs=epochs, seed=seed)
+    for m in ("EO", "IR"):
+        X, Y = build_dataset(root, train_indices, m, seg[m])
+        ref.fit(X, Y, m)
+    return ref
+
+
+def _refine_clf_L3(root, train_indices, seed=0):
+    """**學習式四角精修**（路線 C）＋ 分類器 ＋ 根因文字 ＋ 跨模態錨點。
+
+    上界診斷說切分還有 +0.143、分類只剩 +0.028（RESULTS.md §6.1），
+    而古典切分已經六個嘗試全敗。這裡不從頭偵測，只學「四個角要移動多少」。
+
+    ⚠️ 分類器必須在**精修後**的框上訓練——`segment_refined` 把精修接在
+       切分與分類之間，所以 `collect` 走的是同一條路徑。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    ref = _fit_refiner(root, train_indices, seg, seed=seed)
+    seg_fn = segment_refined(seg, ref)
+
+    clf = ModuleClassifier(random_state=seed)
+    th = {}
+    for m in ("EO", "IR"):
+        X, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        clf.fit(X, y, m)
+        th[m], _ = fit_threshold_for_f1(clf, X, y, m)
+
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
+    "refine_clf_L3": _refine_clf_L3,
     "xseg_e2e_clf_L3": _xseg_e2e_clf_L3,
     "xseg_nb_clf_L3": _xseg_nb_clf_L3,
     "xseg_cross_clf_L3": _xseg_cross_clf_L3,

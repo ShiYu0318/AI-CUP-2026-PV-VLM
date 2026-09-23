@@ -103,10 +103,69 @@ def test_best_lattice_needs_at_least_two_peaks():
     assert _best_lattice([10], [1.0], length=200) is None
 
 
-def test_segmenters_registry_covers_both_methods():
-    assert set(SEGMENTERS) == {"grid", "gradcut"}
+def test_segmenters_registry_lists_every_fitted_method():
+    """`fit_segmenter` 只會從這裡挑方法，漏掉就等於那個方法永遠不會被選。"""
+    from pvvlm.detect_classic import SEG_PARAM_GRID
+
+    assert set(SEGMENTERS) == {"grid", "gradcut", "snap"}
+    assert set(SEG_PARAM_GRID) <= set(SEGMENTERS)
 
 
 def test_module_aspect_matches_the_measured_median():
     """docs/01 §3.2 量到的 EO 1.59 / IR 1.58。改這個常數要先重量。"""
     assert 1.5 < MODULE_ASPECT < 1.7
+
+
+def test_canonical_quad_is_order_invariant():
+    """labelme 的 GT 起點與環繞方向不固定；不正規化就是在學雜訊。"""
+    import numpy as np
+
+    from pvvlm.refine import canonical_quad
+
+    q = [(0, 0), (10, 0), (10, 6), (0, 6)]
+    a = canonical_quad(q)
+    for roll in range(4):
+        b = canonical_quad(q[roll:] + q[:roll])
+        assert np.allclose(a, b)
+    assert np.allclose(canonical_quad(q[::-1]), a)
+
+
+def test_canonical_quad_starts_top_left():
+    import numpy as np
+
+    from pvvlm.refine import canonical_quad
+
+    a = canonical_quad([(10, 6), (0, 6), (0, 0), (10, 0)])
+    assert np.allclose(a[0], [0, 0])
+    assert np.allclose(a[2], [10, 6])
+
+
+def test_encode_decode_round_trip():
+    import numpy as np
+
+    from pvvlm.refine import decode, encode_target
+
+    pred = [(0, 0), (10, 0), (10, 6), (0, 6)]
+    gt = [(1, 0.5), (11, 0.5), (11, 6.5), (1, 6.5)]
+    norm = (0, 0, 10.0, 6.0)
+    back = decode(pred, encode_target(pred, gt, norm), norm)
+    assert np.allclose(np.asarray(back), np.asarray(gt), atol=1e-4)
+
+
+def test_encode_clips_large_shifts():
+    import numpy as np
+
+    from pvvlm.refine import MAX_SHIFT, encode_target
+
+    pred = [(0, 0), (10, 0), (10, 6), (0, 6)]
+    far = [(500, 500), (510, 500), (510, 506), (500, 506)]
+    d = encode_target(pred, far, (0, 0, 10.0, 6.0))
+    assert np.all(np.abs(d) <= MAX_SHIFT + 1e-6)
+
+
+def test_crop_box_stays_inside_the_image():
+    from pvvlm.refine import crop_box
+
+    x0, y0, x1, y1, w, h = crop_box([(0, 0), (10, 0), (10, 6), (0, 6)], (20, 20))
+    assert 0 <= x0 < x1 <= 20 and 0 <= y0 < y1 <= 20
+    assert w == 10 and h == 6

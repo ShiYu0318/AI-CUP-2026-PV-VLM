@@ -1,0 +1,254 @@
+"""學習式四角精修：古典 CV 出 proposal，小模型只修四個角。
+
+為什麼是這條路（RESULTS.md §6.4）
+---------------------------------
+上界診斷顯示**切分還有 +0.143、分類只剩 +0.028**，
+但古典切分已經連續六個嘗試失敗（暗縫、旋轉、格點、吸附、自適應門檻、框尺寸校準）。
+
+而失敗剖面很適合「精修」這個形狀：
+
+    每個 GT 的最佳 IoU 中位   0.92 ~ 0.95
+    完全沒框到的 GT           0.0% (EO) / 0.1% (IR)
+    0 < 最佳 IoU ≤ 0.5        19.5% (EO) / 17.4% (IR)  ← 框到了但配不上
+
+也就是說**位置大致對、但不夠準**。這正是 docs/02 §3.2 路線 C 的前提：
+不要從頭偵測（1,046 張影像太少），只學「這個粗框的四個角要移動多少」。
+
+設計上的四個刻意選擇
+--------------------
+**1. crop 一定要比 proposal 大。** 模型必須看得到框外面才知道邊界在哪。
+   `MARGIN = 0.35` 是「看得到隔壁模組的邊」與「不要塞進兩片模組」之間的折衷。
+
+**2. 角點順序要正規化。** proposal 是軸對齊、順序固定（左上→右上→右下→左下），
+   但 labelme 的 GT 起點與環繞方向都不固定。不對齊就是在學雜訊。
+
+**3. 只用 IoU > `MIN_IOU` 的 proposal 當訓練樣本。**
+   完全沒對上的 proposal，它的「正確答案」是另一片模組，學了只會把框拉去別處。
+
+**4. 損失直接放在「正規化後的角點位移」上**，除以 proposal 的寬高。
+   不除的話大模組的誤差會主導，而分數是逐框算的、大小無關。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from .geometry import bbox, iou
+
+#: crop 相對於 proposal 外框往外擴的比例
+MARGIN = 0.35
+#: crop 統一縮放到的邊長
+CROP = 48
+#: 低於這個 IoU 的 proposal 不進訓練集（它的「答案」是別片模組）
+MIN_IOU = 0.2
+#: 單一角點允許的最大位移（以 proposal 寬高為單位）。夾住是為了不讓模型學會亂跳
+MAX_SHIFT = 0.6
+
+
+def canonical_quad(points):
+    """把任意順序的四邊形正規化成「左上→右上→右下→左下」。
+
+    ⚠️ labelme 的 GT 起點與環繞方向都不固定。不正規化就是在學雜訊——
+    同一個框標成不同順序會給出完全不同的回歸目標。
+    """
+    p = np.asarray(points, np.float32)
+    c = p.mean(0)
+    ang = np.arctan2(p[:, 1] - c[1], p[:, 0] - c[0])
+    order = np.argsort(ang)
+    p = p[order]
+    # 從「最接近左上」的那個點開始
+    start = int(np.argmin(p[:, 0] + p[:, 1]))
+    p = np.roll(p, -start, axis=0)
+    if len(p) != 4:
+        x0, y0, x1, y1 = bbox(points)
+        return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], np.float32)
+    return p
+
+
+def crop_box(quad, shape):
+    """proposal 對應的 crop 範圍（含 margin）與它的寬高。"""
+    x0, y0, x1, y1 = bbox(quad)
+    w, h = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
+    mx, my = MARGIN * w, MARGIN * h
+    H, W = shape
+    cx0 = max(0, int(round(x0 - mx)))
+    cy0 = max(0, int(round(y0 - my)))
+    cx1 = min(W, int(round(x1 + mx)))
+    cy1 = min(H, int(round(y1 + my)))
+    return cx0, cy0, cx1, cy1, w, h
+
+
+def make_sample(gray, quad, cv2):
+    """回傳 (crop 影像 CROPxCROP float32, 正規化資訊)。無效時回傳 None。"""
+    cx0, cy0, cx1, cy1, w, h = crop_box(quad, gray.shape)
+    if cx1 - cx0 < 4 or cy1 - cy0 < 4:
+        return None
+    patch = gray[cy0:cy1, cx0:cx1]
+    patch = cv2.resize(patch, (CROP, CROP), interpolation=cv2.INTER_AREA)
+    patch = patch.astype(np.float32) / 255.0
+    return patch, (cx0, cy0, w, h)
+
+
+def encode_target(pred_quad, gt_quad, norm):
+    """GT 四個角相對 proposal 四個角的位移，除以 proposal 寬高。"""
+    _, _, w, h = norm
+    a = canonical_quad(pred_quad)
+    b = canonical_quad(gt_quad)
+    d = (b - a) / np.array([w, h], np.float32)
+    return np.clip(d, -MAX_SHIFT, MAX_SHIFT).reshape(-1)
+
+
+def decode(pred_quad, delta, norm):
+    """把模型輸出的位移套回 proposal，得到精修後的四邊形。"""
+    _, _, w, h = norm
+    a = canonical_quad(pred_quad)
+    d = np.clip(np.asarray(delta, np.float32).reshape(4, 2), -MAX_SHIFT, MAX_SHIFT)
+    out = a + d * np.array([w, h], np.float32)
+    return [(float(x), float(y)) for x, y in out]
+
+
+def build_dataset(root, indices, modality, seg_params, cross_counts=None):
+    """把訓練折的 proposal 與對應 GT 做成 (X, Y)。
+
+    ⚠️ 只吃訓練折的 index，跟其他擬合步驟一樣。
+    """
+    import cv2
+
+    from .dataset import image_path, load_split
+    from .detect_classic import segment_with
+
+    idx = sorted(indices)
+    S = load_split(root, idx, modality=modality)
+    Xs, Ys = [], []
+    for i in idx:
+        p = image_path(root, i, modality)
+        pr = seg_params
+        if cross_counts and cross_counts.get(i):
+            pr = dict(seg_params, target_count=cross_counts[i])
+        quads = segment_with(pr, p)
+        if not quads:
+            continue
+        gts = [s.points for s in S[(i, modality)].shapes]
+        if not gts:
+            continue
+        gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        for q in quads:
+            j, best = -1, 0.0
+            for m, g in enumerate(gts):
+                v = iou(q, g)
+                if v > best:
+                    j, best = m, v
+            if best < MIN_IOU:
+                continue
+            s = make_sample(gray, q, cv2)
+            if s is None:
+                continue
+            patch, norm = s
+            Xs.append(patch)
+            Ys.append(encode_target(q, gts[j], norm))
+    if not Xs:
+        return np.zeros((0, CROP, CROP), np.float32), np.zeros((0, 8), np.float32)
+    return np.stack(Xs), np.stack(Ys)
+
+
+def pick_device(prefer="auto"):
+    import torch
+
+    if prefer != "auto":
+        return prefer
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+def build_model():
+    import torch.nn as nn
+
+    def blk(i, o):
+        return nn.Sequential(nn.Conv2d(i, o, 3, padding=1), nn.BatchNorm2d(o),
+                             nn.ReLU(inplace=True), nn.MaxPool2d(2))
+
+    return nn.Sequential(
+        blk(1, 24), blk(24, 48), blk(48, 96),
+        nn.AdaptiveAvgPool2d(1), nn.Flatten(),
+        nn.Linear(96, 64), nn.ReLU(inplace=True), nn.Linear(64, 8),
+    )
+
+
+class CornerRefiner:
+    """每個模態一個小 CNN，輸入 48×48 crop、輸出 8 個正規化位移。"""
+
+    def __init__(self, epochs=8, batch=256, lr=2e-3, device="auto", seed=0):
+        self.models = {}
+        self.epochs = epochs
+        self.batch = batch
+        self.lr = lr
+        self.device = pick_device(device)
+        self.seed = seed
+
+    def fit(self, X, Y, modality):
+        import torch
+
+        if len(X) < 64:
+            self.models[modality] = None
+            return self
+        torch.manual_seed(self.seed)
+        m = build_model().to(self.device)
+        opt = torch.optim.AdamW(m.parameters(), lr=self.lr, weight_decay=1e-4)
+        xt = torch.from_numpy(X).unsqueeze(1)
+        yt = torch.from_numpy(Y)
+        n = len(xt)
+        sched = torch.optim.lr_scheduler.OneCycleLR(
+            opt, max_lr=self.lr, total_steps=max(1, self.epochs * ((n + self.batch - 1) // self.batch))
+        )
+        lossf = torch.nn.SmoothL1Loss(beta=0.05)
+        m.train()
+        g = torch.Generator().manual_seed(self.seed)
+        for _ in range(self.epochs):
+            perm = torch.randperm(n, generator=g)
+            for k in range(0, n, self.batch):
+                sel = perm[k : k + self.batch]
+                xb = xt[sel].to(self.device)
+                yb = yt[sel].to(self.device)
+                opt.zero_grad()
+                loss = lossf(m(xb), yb)
+                loss.backward()
+                opt.step()
+                sched.step()
+        m.eval()
+        self.models[modality] = m
+        return self
+
+    def predict(self, X, modality):
+        import torch
+
+        m = self.models.get(modality)
+        if m is None or len(X) == 0:
+            return np.zeros((len(X), 8), np.float32)
+        out = []
+        with torch.no_grad():
+            xt = torch.from_numpy(X).unsqueeze(1)
+            for k in range(0, len(xt), 512):
+                out.append(m(xt[k : k + 512].to(self.device)).cpu().numpy())
+        return np.concatenate(out).astype(np.float32)
+
+    def refine(self, gray, quads, modality, cv2):
+        """把一張圖的 proposal 全部精修。無法取樣的框原樣保留。"""
+        if not quads or self.models.get(modality) is None:
+            return quads
+        patches, norms, keep = [], [], []
+        for k, q in enumerate(quads):
+            s = make_sample(gray, q, cv2)
+            if s is None:
+                continue
+            patches.append(s[0])
+            norms.append(s[1])
+            keep.append(k)
+        if not patches:
+            return quads
+        d = self.predict(np.stack(patches), modality)
+        out = list(quads)
+        for j, k in enumerate(keep):
+            out[k] = decode(quads[k], d[j], norms[j])
+        return out

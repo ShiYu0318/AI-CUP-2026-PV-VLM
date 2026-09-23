@@ -14,8 +14,12 @@ from .detect_classic import segment_with
 
 
 def collect(root, indices, modality, seg_params, limit=None, use_neighbours=False,
-            cross=None):
-    """蒐集逐模組樣本。`cross` 是 {index: 另一個模態的異常片數}。"""
+            cross=None, refiner=None):
+    """蒐集逐模組樣本。`cross` 是 {index: 另一個模態的異常片數}。
+
+    ⚠️ `refiner` 給定時，特徵一定要算在**精修後**的框上。
+       用粗框訓練、用精修框推論，特徵分布不一致，分類器會失準。
+    """
     idx = sorted(indices)[: limit or len(indices)]
     S = load_split(root, idx, modality=modality)
     an = MODALITY_ANOMALY[modality]
@@ -26,6 +30,8 @@ def collect(root, indices, modality, seg_params, limit=None, use_neighbours=Fals
         if not quads:
             continue
         gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        if refiner is not None:
+            quads = refiner.refine(gray, quads, modality, cv2)
         X, keep = image_features(gray, quads, use_neighbours=use_neighbours,
                                  cross=None if cross is None else cross.get(i, 0))
         if len(keep) == 0:
