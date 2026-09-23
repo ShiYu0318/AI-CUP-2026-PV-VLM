@@ -629,9 +629,45 @@ def _refine_cnnw_clf_L3(root, train_indices, seed=0):
     )
 
 
+def _refine_ens_cnnw_L3(root, train_indices, seed=0):
+    """現行 production（集成精修 ＋ CNN/GBDT 分類器）＋ **混合權重逐模態擬合**。
+
+    ⚠️ 疊在**現行 production** 上，不是疊在舊 base 上。
+       gate 問的是「要不要加在現有系統上」，所以候選也必須是
+       「現有系統 ＋ 這一個改動」——拿舊 base 的版本去送 gate
+       量到的是兩個改動的總和，看不出這一個改動有沒有用。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th, weights = {}, {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], refiner=ref)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        n = min(len(Xf), len(Xc))
+        w, t, _ = _fit_blend_weight(blend, Xf[:n], Xc[:n], y[:n], m)
+        weights[m], th[m] = w, t
+    blend.weight = weights
+    return Pipeline(
+        segment=segment_refined(seg, ref),
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
+    "refine_ens_cnnw_L3": _refine_ens_cnnw_L3,
     "refine_cnnw_clf_L3": _refine_cnnw_clf_L3,
     "refine_ens_cnnclf_L3": _refine_ens_cnnclf_L3,
     "refine_cnnclf_L3": _refine_cnnclf_L3,
