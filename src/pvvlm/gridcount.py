@@ -250,11 +250,20 @@ class GridCounter:
         return nxny, ang, np.concatenate(confs).astype(np.float32)
 
 
-def build_grid_dataset(root, indices, modality, seg_params, min_area=100):
+def build_grid_dataset(root, indices, modality, seg_params, min_area=100,
+                      min_angle=6.0):
     """(crops, 純量特徵, (nx,ny) 標籤)。
 
     GT 框依**質心落在哪個連通區**分派；沒有任何 GT 落進去的連通區不進訓練集
     （它的「正確格子數」無從得知）。
+
+    ⚠️ `min_angle`：**只在明顯旋轉時才把質心轉回軸對齊再數**。
+       一開始寫成「一律用 GT 的主導角度旋轉」，結果格數準確率
+       EO 0.986 → **0.964**、IR 0.983 → **0.925**——
+       近乎軸對齊的連通區其 `dominant_angle` 本身就很吵（±2~3°），
+       用那個角度去轉質心只會把原本乾淨的分群弄糊。
+       **為了救 10% 的斜向影像，害了 90% 的軸對齊影像。**
+       門檻與推論端的 `detect_panels_counted(min_angle=...)` 必須一致。
     """
     import cv2
 
@@ -287,7 +296,8 @@ def build_grid_dataset(root, indices, modality, seg_params, min_area=100):
         for patch, scal, box in comps:
             qs = by_comp.get(box[4], [])
             ang = dominant_angle(qs)
-            t = grid_targets(qs, box, ang)
+            dev = min(ang, 90.0 - ang)
+            t = grid_targets(qs, box, ang if dev >= min_angle else 0.0)
             if t is None:
                 continue
             t = (t[0], t[1], min(N_ANG - 1, int(round(ang / ANG_STEP)) % N_ANG))
