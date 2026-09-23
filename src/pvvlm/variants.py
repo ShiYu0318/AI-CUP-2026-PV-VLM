@@ -664,9 +664,43 @@ def _refine_ens_cnnw_L3(root, train_indices, seed=0):
     )
 
 
+def _refine_ens_cnn2_L3(root, train_indices, seed=0):
+    """現行 production ＋ **CNN 分類器加大加深**（width 24→40、epoch 10→20）。
+
+    ⚠️ 精修那一側的同一個實驗（`refine_v2`）是**失敗**的——
+       加大加多輪只換到 +0.0006。所以這裡的先驗是「大概也不會有用」，
+       做它的理由是**成本低**（多 ~5 分鐘）而且**它會否證掉一整類想法**：
+       如果加大沒用，就不必再試「加更大」。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed, width=40, epochs=20)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], refiner=ref)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        n = min(len(Xf), len(Xc))
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+    return Pipeline(
+        segment=segment_refined(seg, ref),
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
+    "refine_ens_cnn2_L3": _refine_ens_cnn2_L3,
     "refine_ens_cnnw_L3": _refine_ens_cnnw_L3,
     "refine_cnnw_clf_L3": _refine_cnnw_clf_L3,
     "refine_ens_cnnclf_L3": _refine_ens_cnnclf_L3,
