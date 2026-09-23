@@ -23,7 +23,7 @@ from pvvlm.dataset import MODALITY_ANOMALY, image_path, kfold_splits, list_indic
 from pvvlm.detect_classic import segment_with
 from pvvlm.geometry import iou
 from pvvlm.scoring import PROTOCOL_FAMILY, Prediction, evaluate
-from pvvlm.variants import _fit_segmenter_choice  # noqa: PLC2701
+from pvvlm.variants import _fit_refiner, _fit_segmenter_choice  # noqa: PLC2701
 
 
 def oracle_labels(quads, shapes, anomaly, thr=0.5):
@@ -38,8 +38,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="train_set")
     ap.add_argument("--folds", type=int, default=2)
-    ap.add_argument("--variant-seg", default="fitted",
-                    help="fitted = 用 _fit_segmenter_choice 在訓練折上擬合的切分器")
+    ap.add_argument("--refine", action="store_true",
+                    help="切分也套上學習式四角精修（= 現行 production 的切分）。"
+                         "⚠️ 不加這個旗標量到的是**已經下線的**切分器的上界，"
+                         "拿它來決定下一步會指錯方向")
+    ap.add_argument("--ens", type=int, default=0,
+                    help="精修用幾個 seed 的集成（0 = 單一模型）")
     args = ap.parse_args()
 
     idx = list_indices(args.root)
@@ -49,6 +53,16 @@ def main():
     percls = {}
     for tr, va in kfold_splits(idx, k=args.folds):
         seg = _fit_segmenter_choice(args.root, set(tr))
+        ref = None
+        if args.refine:
+            if args.ens > 1:
+                from pvvlm.refine import EnsembleRefiner
+
+                ref = EnsembleRefiner([
+                    _fit_refiner(args.root, set(tr), seg, seed=k) for k in range(args.ens)
+                ])
+            else:
+                ref = _fit_refiner(args.root, set(tr), seg)
         gt, pred_oracle_cls, pred_all_panel = {}, {}, {}
         gt_all_panel = {}
         for i in va:
@@ -57,6 +71,11 @@ def main():
                 shapes = S[(i, m)].shapes
                 an = MODALITY_ANOMALY[m]
                 quads = segment_with(seg[m], image_path(args.root, i, m))
+                if ref is not None and quads:
+                    import cv2
+
+                    gray = cv2.imread(image_path(args.root, i, m), cv2.IMREAD_GRAYSCALE)
+                    quads = ref.refine(gray, quads, m, cv2)
                 gt[key] = [Prediction(x.label, x.points, None) for x in shapes]
                 # 上界 1：把所有 GT 與所有預測都當成同一類，只量「框對不對」
                 gt_all_panel[key] = [Prediction("solar_panel", x.points) for x in shapes]
@@ -82,7 +101,8 @@ def main():
             statistics.fmean(evaluate(gt, gt, p)["F1_TIoU"] for p in PROTOCOL_FAMILY)
         )
 
-    print(f"上界拆解（{args.folds} 折、全 {len(idx)} 個 index、整族協定平均 F1_TIoU）\n")
+    tag = "含精修" + (f"（{args.ens} seed 集成）" if args.ens > 1 else "") if args.refine else "純古典切分"
+    print(f"上界拆解（{args.folds} 折、全 {len(idx)} 個 index、整族協定平均 F1_TIoU、{tag}）\n")
     for k, v in rows.items():
         print(f"  {k:26s} {statistics.fmean(v):.4f} ±{statistics.pstdev(v):.4f}")
     print("\noracle 分類 + 現行切分的逐類（協定 A）")
