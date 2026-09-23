@@ -33,6 +33,13 @@ production 還是舊尺的數字，下一個實驗拿新尺的分數去比舊尺
 pooled 分數幾乎與 seed 無關。**訓練式變體會多一份初始化雜訊**，
 加入第一個會訓練的變體時必須用它自己的訓練 seed 重跑 `--calibrate`。
 
+**3b. 每個決定都記下「當時用的 FLOOR」，而且 FLOOR 一改就能機械地重判。**
+2026-09-23 踩過：FLOOR 的註解裡本來就寫著「訓練式變體要用自己的 seed 重量」，
+但那句話在加入第一個訓練式變體時**沒有被執行**，於是一個 +0.0005 的雜訊被採納。
+教訓不是「下次要記得」——是**警告要綁在會執行的程式碼上**。
+所以現在每一列 history 都存 `floor`，而 `--recheck` 會用現行 FLOOR
+重跑所有判定並列出會翻轉的決定。
+
 **4. 每個結果都 commit。**
 實驗紀錄留在本機 `docs/`（不進 repo），但**程式碼的變更要有版本**，
 否則「這個分數是哪一版程式跑出來的」在兩週後就答不出來了。
@@ -203,6 +210,8 @@ def main():
     ap.add_argument("--min-wins", type=int, default=DEFAULT_MIN_WINS)
     ap.add_argument("--no-commit", action="store_true")
     ap.add_argument("--status", action="store_true")
+    ap.add_argument("--recheck", action="store_true",
+                    help="用現行 FLOOR 重判所有歷史決定，列出會翻轉的那些")
     ap.add_argument("--calibrate", default=None, metavar="VARIANT")
     ap.add_argument("--calibrate-runs", type=int, default=4)
     ap.add_argument("--calibrate-what", choices=["split", "clf"], default="clf",
@@ -226,6 +235,29 @@ def main():
         for h in st.get("history", [])[-10:]:
             print(f"  {h['date']}  {h['variant']:20s} {h['score']:.4f}  {'✓' if h['passed'] else '✗'}  {h['reason']}")
         print(f"\n可用變體：{', '.join(sorted(VARIANTS))}")
+        return
+
+    if args.recheck:
+        flips = []
+        for h in st.get("history", []):
+            d = h.get("delta")
+            if d is None:
+                continue
+            would = d >= args.floor and (h.get("wins") or 0) >= args.min_wins
+            if would != bool(h["passed"]):
+                flips.append((h, would))
+        print(f"現行 FLOOR = {args.floor}、MIN_WINS = {args.min_wins}")
+        if not flips:
+            print("所有歷史決定在現行門檻下維持不變 ✓")
+        else:
+            print(f"⚠️ {len(flips)} 個決定會翻轉：")
+            for h, would in flips:
+                old = "採納" if h["passed"] else "拒絕"
+                new = "採納" if would else "拒絕"
+                print(f"  {h['date']}  {h['variant']:22s} delta={h['delta']:+.4f} "
+                      f"（當時 FLOOR={h.get('floor')}）  {old} → **{new}**")
+            print("\n翻轉不會自動套用——改 production 是有後果的動作，"
+                  "看過帳本再決定。")
         return
 
     if args.calibrate:
@@ -281,6 +313,8 @@ def main():
             "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "variant": variant, "score": score, "passed": passed,
             "reason": reason, "minutes": minutes,
+            # 判定當時用的門檻與基準——`--recheck` 靠這兩個欄位重判
+            "floor": args.floor, "delta": delta, "wins": wins,
         })
         if passed:
             st["production"] = {
