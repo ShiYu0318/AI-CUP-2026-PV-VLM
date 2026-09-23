@@ -91,7 +91,7 @@ def save_state(st, path=STATE_PATH):
         json.dump(st, f, ensure_ascii=False, indent=2)
 
 
-def run_variant(variant, folds, limit, text, root, seed=42):
+def run_variant(variant, folds, limit, text, root, seed=42, clf_seed=0):
     out = os.path.join("cache", f"eval_{variant}.json")
     cmd = [
         sys.executable,
@@ -102,6 +102,7 @@ def run_variant(variant, folds, limit, text, root, seed=42):
         "--root", root,
         "--json", out,
         "--seed", str(seed),
+        "--clf-seed", str(clf_seed),
         # 迴圈自己會寫一列（含 delta 與 passed），讓 evaluate 也寫會變成重複紀錄
         "--no-log",
     ]
@@ -161,23 +162,25 @@ def commit(message, no_commit):
     subprocess.run(["git", "commit", "-q", "-m", message], check=False)
 
 
-def calibrate(variant, runs, folds, limit, text, root):
+def calibrate(variant, runs, folds, limit, text, root, what="clf"):
     """量雜訊地板，FLOOR 該設多少由這個決定。
 
-    ⚠️ **換的是切分 seed，不是重跑同一個設定。**
-    古典 CV 管線是決定性的，重跑同一個 seed 得到的標準差恆為 0——
-    那個 0 沒有意義。真正會讓分數晃動的是「驗證折裡剛好抽到哪些影像」，
-    而測試集對我們來說就是一次新的抽樣。所以雜訊地板要用 seed 間的變異來量。
+    ⚠️ **換的是 seed，不是重跑同一個設定。** 重跑同一個 seed 的標準差恆為 0。
+
+    ⚠️ 而且**要換對的那個 seed**。切分 seed 的變異只有 0.0003——
+    k-fold 下每個 index 恰好進一次驗證折，pooled 分數本來就幾乎與它無關。
+    訓練式變體真正的雜訊來自**權重初始化**，要換 `--clf-seed` 才量得到。
+    `--calibrate-what {split,clf}` 選要換哪一個；含分類器的變體一律用 `clf`。
     """
     vals = []
     for k in range(runs):
-        seed = 42 + k
-        res, log = run_variant(variant, folds, limit, text, root, seed=seed)
+        kw = {"seed": 42 + k} if what == "split" else {"clf_seed": k}
+        res, log = run_variant(variant, folds, limit, text, root, **kw)
         if res is None:
-            print(f"  seed {seed} 失敗，見 {log}")
+            print(f"  {what}-seed {k} 失敗，見 {log}")
             continue
         vals.append(res["family_mean_total"])
-        print(f"  seed {seed}：{vals[-1]:.4f}")
+        print(f"  {what}-seed {list(kw.values())[0]}：{vals[-1]:.4f}")
     if len(vals) < 2:
         print("樣本不足，無法估標準差")
         return
@@ -201,6 +204,8 @@ def main():
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--calibrate", default=None, metavar="VARIANT")
     ap.add_argument("--calibrate-runs", type=int, default=4)
+    ap.add_argument("--calibrate-what", choices=["split", "clf"], default="clf",
+                    help="換哪一個 seed。含分類器的變體一律用 clf")
     args = ap.parse_args()
 
     st = load_state()
@@ -224,7 +229,8 @@ def main():
         return
 
     if args.calibrate:
-        calibrate(args.calibrate, args.calibrate_runs, args.folds, args.limit, args.text, args.root)
+        calibrate(args.calibrate, args.calibrate_runs, args.folds, args.limit,
+                  args.text, args.root, args.calibrate_what)
         return
 
     queue = [q.strip() for q in args.queue.split(",") if q.strip()]

@@ -5,6 +5,11 @@ builder 收 `(root, train_indices)`，回傳一個 `Pipeline`。
 
 ⚠️ **builder 只能看到 `train_indices`。** 任何在驗證折上擬合的東西
 （模板庫、門檻、模型權重）都是洩漏。這條是用簽章強制的，不是靠自律。
+
+每個 builder 都吃一個 `seed`（預設 0），會傳給分類器的 `random_state`。
+**FLOOR 的校準要靠它**：切分 seed 的變異只有 0.0003，那是因為 k-fold 下
+每個 index 恰好進一次驗證折；訓練式變體真正的雜訊來自權重初始化，
+必須換這個 seed 才量得到（RESULTS.md §〇）。
 """
 from __future__ import annotations
 
@@ -34,7 +39,7 @@ from .train_classifier import (
 )
 
 
-def _classic_no_text(root, train_indices):
+def _classic_no_text(root, train_indices, seed=0):
     """地板：古典 CV 切分 + 全叫 solar_panel + 不寫理由。"""
     return Pipeline(
         segment=segment_classic,
@@ -44,7 +49,7 @@ def _classic_no_text(root, train_indices):
     )
 
 
-def _classic_L1(root, train_indices):
+def _classic_L1(root, train_indices, seed=0):
     """＋ docs/01 §4.3 的 L1：每個 label 一句固定模板。
 
     注意：分類器還是「全叫 solar_panel」，所以**不會輸出任何異常框**，
@@ -59,7 +64,7 @@ def _classic_L1(root, train_indices):
     )
 
 
-def _classic_L3(root, train_indices):
+def _classic_L3(root, train_indices, seed=0):
     """＋跨模態規則（EO 的 crack 預測決定 IR 的語意群）。
 
     ⚠️ `eo_has_crack` 必須來自**本管線自己對 EO 的預測**，不能用 GT。
@@ -74,7 +79,7 @@ def _classic_L3(root, train_indices):
     )
 
 
-def _classic_thresh_fit(root, train_indices):
+def _classic_thresh_fit(root, train_indices, seed=0):
     """前景門檻**在訓練折上擬合**，每個模態各一個。
 
     ⚠️ 門檻是有學習的參數。在全資料集上挑再用同一份資料評估就是洩漏，
@@ -89,7 +94,7 @@ def _classic_thresh_fit(root, train_indices):
     )
 
 
-def _classic_grid_fit(root, train_indices):
+def _classic_grid_fit(root, train_indices, seed=0):
     """連通區依估計的單片尺寸**均勻切格**；門檻與 unit_q 一起在訓練折上擬合。
 
     取代「偵測暗縫」那條已否證的路線（RESULTS.md §2.5）——
@@ -127,10 +132,10 @@ def _fit_classifier(root, train_indices, seg, use_neighbours=False, **kw):
     return clf, th
 
 
-def _grid_clf(root, train_indices):
+def _grid_clf(root, train_indices, seed=0):
     """切格 ＋ **逐模組異常分類器**。不寫根因文字（量分類本身的貢獻）。"""
     seg = _fit_segmentation(root, train_indices)
-    clf, th = _fit_classifier(root, train_indices, seg)
+    clf, th = _fit_classifier(root, train_indices, seg, random_state=seed)
     return Pipeline(
         segment=segment_fitted(seg),
         classify=classify_by_model(clf, th),
@@ -139,10 +144,10 @@ def _grid_clf(root, train_indices):
     )
 
 
-def _grid_clf_L3(root, train_indices):
+def _grid_clf_L3(root, train_indices, seed=0):
     """切格 ＋ 分類器 ＋ 根因文字（L3：跨模態規則決定 IR 的語意群）。"""
     seg = _fit_segmentation(root, train_indices)
-    clf, th = _fit_classifier(root, train_indices, seg)
+    clf, th = _fit_classifier(root, train_indices, seg, random_state=seed)
     return Pipeline(
         segment=segment_fitted(seg),
         classify=classify_by_model(clf, th),
@@ -151,10 +156,10 @@ def _grid_clf_L3(root, train_indices):
     )
 
 
-def _seg_clf_L3(root, train_indices):
+def _seg_clf_L3(root, train_indices, seed=0):
     """擬合切分器（含方法選擇）＋ 逐模組分類器 ＋ 根因文字。"""
     seg = _fit_segmenter_choice(root, train_indices)
-    clf, th = _fit_classifier(root, train_indices, seg)
+    clf, th = _fit_classifier(root, train_indices, seg, random_state=seed)
     return Pipeline(
         segment=segment_fitted(seg),
         classify=classify_by_model(clf, th),
@@ -163,10 +168,10 @@ def _seg_clf_L3(root, train_indices):
     )
 
 
-def _xseg_clf_L3(root, train_indices):
+def _xseg_clf_L3(root, train_indices, seed=0):
     """`seg_clf_L3` ＋ **跨模態切分錨點**（IR 的片數救 EO 的退化影像）。"""
     seg = _fit_segmenter_choice(root, train_indices)
-    clf, th = _fit_classifier(root, train_indices, seg)
+    clf, th = _fit_classifier(root, train_indices, seg, random_state=seed)
     return Pipeline(
         segment=segment_fitted(seg),
         classify=classify_by_model(clf, th),
@@ -176,11 +181,11 @@ def _xseg_clf_L3(root, train_indices):
     )
 
 
-def _xseg_fit_clf_L3(root, train_indices):
+def _xseg_fit_clf_L3(root, train_indices, seed=0):
     """`xseg_clf_L3` ＋ 退化判定比例也在訓練折上擬合（原本是手選的 0.5）。"""
     seg = _fit_segmenter_choice(root, train_indices)
     ratio, _ = fit_degenerate_ratio(root, train_indices, seg)
-    clf, th = _fit_classifier(root, train_indices, seg)
+    clf, th = _fit_classifier(root, train_indices, seg, random_state=seed)
     return Pipeline(
         segment=segment_fitted(seg),
         classify=classify_by_model(clf, th),
@@ -191,7 +196,7 @@ def _xseg_fit_clf_L3(root, train_indices):
     )
 
 
-def _xseg_nb_clf_L3(root, train_indices):
+def _xseg_nb_clf_L3(root, train_indices, seed=0):
     """`xseg_clf_L3` ＋ **鄰居相對特徵**（分類器的特徵 18 維 → 23 維）。
 
     ⚠️ 鄰居特徵是**選項**而不是直接加進 `FEATURE_NAMES`。
@@ -199,7 +204,8 @@ def _xseg_nb_clf_L3(root, train_indices):
        跟 `GATE_VERSION` 擋的是同一類錯誤。
     """
     seg = _fit_segmenter_choice(root, train_indices)
-    clf, th = _fit_classifier(root, train_indices, seg, use_neighbours=True)
+    clf, th = _fit_classifier(root, train_indices, seg, use_neighbours=True,
+                              random_state=seed)
     return Pipeline(
         segment=segment_fitted(seg),
         classify=classify_by_model(clf, th, use_neighbours=True),
@@ -209,14 +215,15 @@ def _xseg_nb_clf_L3(root, train_indices):
     )
 
 
-def _xseg_cross_clf_L3(root, train_indices):
+def _xseg_cross_clf_L3(root, train_indices, seed=0):
     """`xseg_clf_L3` ＋ **跨模態影像層級特徵**（IR 吃得到「EO 有幾片裂的」）。
 
     訓練走兩階段（`fit_two_pass`）：EO 先訓好 → 用它預測訓練影像 → 當 IR 的特徵。
     ⚠️ 用預測而不是 GT，才不會在訓練與推論之間造成分布不一致。
     """
     seg = _fit_segmenter_choice(root, train_indices)
-    clf, th = fit_two_pass(root, train_indices, seg, ModuleClassifier)
+    clf, th = fit_two_pass(root, train_indices, seg, ModuleClassifier,
+                           random_state=seed)
     return Pipeline(
         segment=segment_fitted(seg),
         classify=classify_by_model(clf, th, cross_modalities=("IR",)),
@@ -226,10 +233,10 @@ def _xseg_cross_clf_L3(root, train_indices):
     )
 
 
-def _xseg_e2e_clf_L3(root, train_indices):
+def _xseg_e2e_clf_L3(root, train_indices, seed=0):
     """`xseg_clf_L3` ＋ 分類器門檻改成**對齊端到端 macro F1**（而不是 crop 層級 F1）。"""
     seg = _fit_segmenter_choice(root, train_indices)
-    clf = ModuleClassifier()
+    clf = ModuleClassifier(random_state=seed)
     th = {}
     for m in ("EO", "IR"):
         X, y = collect(root, train_indices, m, seg[m])

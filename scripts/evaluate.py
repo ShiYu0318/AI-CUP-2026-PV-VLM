@@ -36,9 +36,9 @@ def gt_dict(S):
     }
 
 
-def run_fold(root, S, train_idx, val_idx, variant, text_fn):
+def run_fold(root, S, train_idx, val_idx, variant, text_fn, seed=0):
     build = VARIANTS[variant]
-    pipe: Pipeline = build(root=root, train_indices=set(train_idx))
+    pipe: Pipeline = build(root=root, train_indices=set(train_idx), seed=seed)
     gt, pred = {}, {}
     for i in val_idx:
         # ⚠️ 走 predict_pair，讓跨模態規則吃**自己對 EO 的預測**而不是 GT。
@@ -56,7 +56,10 @@ def main():
     ap.add_argument("--root", default="train_set")
     ap.add_argument("--variant", required=True, choices=sorted(VARIANTS))
     ap.add_argument("--folds", type=int, default=4)
-    ap.add_argument("--seed", type=int, default=42, help="切分 seed。FLOOR 校準靠換這個")
+    ap.add_argument("--seed", type=int, default=42, help="切分 seed")
+    ap.add_argument("--clf-seed", type=int, default=0,
+                    help="分類器的 random_state。**訓練式變體的 FLOOR 校準要換這個**——"
+                         "切分 seed 的變異只有 0.0003，量不到權重初始化的雜訊")
     ap.add_argument("--limit", type=int, default=0, help="只用前 N 個 index（快速冒煙測試）")
     ap.add_argument("--text", choices=["bigram", "char", "bert", "none"], default="bigram")
     ap.add_argument("--log", default=xlog.DEFAULT_PATH)
@@ -81,7 +84,8 @@ def main():
     text_vals = []
     with xlog.Timer() as timer:
         for tr, va in kfold_splits(idx, k=args.folds, seed=args.seed):
-            gt, pred = run_fold(args.root, S, tr, va, args.variant, text_fn)
+            gt, pred = run_fold(args.root, S, tr, va, args.variant, text_fn,
+                                seed=args.clf_seed)
             for p in PROTOCOL_FAMILY:
                 r = evaluate(gt, pred, p, text_fn)
                 per_proto[p.name].append(r["F1_TIoU"])
@@ -117,6 +121,7 @@ def main():
         "gate_version": xlog.GATE_VERSION,
         "folds": args.folds,
         "seed": args.seed,
+        "clf_seed": args.clf_seed,
         "family_mean_tiou": fam_mean,
         "family_mean_total": fam_total,
         "f1_text": statistics.fmean(text_vals) if text_vals else None,
@@ -136,7 +141,8 @@ def main():
             std=statistics.fmean(statistics.pstdev(v) for v in per_proto.values()),
             minutes=timer.minutes,
             protocol_scores=result["per_protocol"],
-            note=f"folds={args.folds} seed={args.seed} text={args.text}",
+            note=f"folds={args.folds} seed={args.seed} clf_seed={args.clf_seed} "
+                 f"text={args.text}",
         )
     return result
 
