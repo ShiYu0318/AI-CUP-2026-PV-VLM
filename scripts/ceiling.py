@@ -44,6 +44,12 @@ def main():
                          "拿它來決定下一步會指錯方向")
     ap.add_argument("--ens", type=int, default=0,
                     help="精修用幾個 seed 的集成（0 = 單一模型）")
+    ap.add_argument("--count", action="store_true",
+                    help="用 CNN 計數器決定切格（= 現行 production）。"
+                         "⚠️ 上界會隨著被診斷的那一段改變而失效——"
+                         "2026-09-24 量到 solar_panel 的實際 F1 (0.8618) "
+                         "**超過**了舊診斷給的 oracle 上界 (0.8152)，"
+                         "因為那份上界是用已經被換掉的切分器量的")
     args = ap.parse_args()
 
     idx = list_indices(args.root)
@@ -63,6 +69,11 @@ def main():
                 ])
             else:
                 ref = _fit_refiner(args.root, set(tr), seg)
+        counter = None
+        if args.count:
+            from pvvlm.variants import _fit_counter  # noqa: PLC2701
+
+            counter = _fit_counter(args.root, set(tr), seg)
         gt, pred_oracle_cls, pred_all_panel = {}, {}, {}
         gt_all_panel = {}
         for i in va:
@@ -70,7 +81,14 @@ def main():
                 key = f"{m}/image/{i}.jpg"
                 shapes = S[(i, m)].shapes
                 an = MODALITY_ANOMALY[m]
-                quads = segment_with(seg[m], image_path(args.root, i, m))
+                if counter is not None:
+                    from pvvlm.gridcount import detect_panels_counted
+
+                    quads = detect_panels_counted(
+                        image_path(args.root, i, m), counter, m,
+                        threshold=seg[m].get("threshold", 12))
+                else:
+                    quads = segment_with(seg[m], image_path(args.root, i, m))
                 if ref is not None and quads:
                     import cv2
 
@@ -101,7 +119,8 @@ def main():
             statistics.fmean(evaluate(gt, gt, p)["F1_TIoU"] for p in PROTOCOL_FAMILY)
         )
 
-    tag = "含精修" + (f"（{args.ens} seed 集成）" if args.ens > 1 else "") if args.refine else "純古典切分"
+    tag = ("CNN 計數器" if args.count else "啟發式切格")
+    tag += " ＋ 精修" + (f"（{args.ens} seed 集成）" if args.ens > 1 else "") if args.refine else ""
     print(f"上界拆解（{args.folds} 折、全 {len(idx)} 個 index、整族協定平均 F1_TIoU、{tag}）\n")
     for k, v in rows.items():
         print(f"  {k:26s} {statistics.fmean(v):.4f} ±{statistics.pstdev(v):.4f}")
