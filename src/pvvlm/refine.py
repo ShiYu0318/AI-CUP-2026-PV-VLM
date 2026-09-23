@@ -204,10 +204,72 @@ def build_model(width=24):
     )
 
 
+def _giou_loss(pred, target, torch):
+    """在**軸對齊外框**上算的 GIoU 損失。
+
+    為什麼要加這一項（RESULTS.md §7.4）
+    -----------------------------------
+    **L1 對四個角是可加的，IoU 不是。** 同樣的 L1 總量，誤差集中在一個角
+    比平均分散在四個角傷得更重——因為外框由極值決定，一個角跑掉就把整個框撐開。
+
+    實測這個損失函式（角點 L1 總量都是 0.500）：
+
+        四個角各偏 0.125（整體平移）   GIoU 損失 0.2222
+        只有一個角偏 0.5              GIoU 損失 0.3333   ← 傷 1.5 倍
+
+    L1 看不出這個差別，而分數看得出。
+
+    ⚠️ 不要過度宣稱：L1 並非完全不管方向（它對平移的相對懲罰有時甚至比 GIoU 重）。
+       真正的差異是**可加性**，不是「L1 對 IoU 一無所知」。
+       第一版的註解把理由寫錯了，是測試抓出來的。
+
+    這是本專案反覆吃到紅利的同一條原則「解碼要對齊評分函數」——
+    根因用群內 medoid（最大化期望 BERTScore）、分類門檻對齊端到端 macro F1，
+    都是同一件事。
+
+    ⚠️ 用軸對齊外框而不是真正的四邊形 IoU：後者不可微。
+       實測 99% 的模組長邊角度落在 0°/90° 附近（docs/01 §3.2），
+       所以 AABB 是個夠好的代理。
+    """
+    p = pred.reshape(-1, 4, 2)
+    t = target.reshape(-1, 4, 2)
+    px0 = p[..., 0].min(dim=1).values
+    px1 = p[..., 0].max(dim=1).values
+    py0 = p[..., 1].min(dim=1).values
+    py1 = p[..., 1].max(dim=1).values
+    tx0 = t[..., 0].min(dim=1).values
+    tx1 = t[..., 0].max(dim=1).values
+    ty0 = t[..., 1].min(dim=1).values
+    ty1 = t[..., 1].max(dim=1).values
+
+    ix0 = torch.maximum(px0, tx0)
+    iy0 = torch.maximum(py0, ty0)
+    ix1 = torch.minimum(px1, tx1)
+    iy1 = torch.minimum(py1, ty1)
+    inter = (ix1 - ix0).clamp_min(0) * (iy1 - iy0).clamp_min(0)
+    ap = (px1 - px0).clamp_min(0) * (py1 - py0).clamp_min(0)
+    at = (tx1 - tx0).clamp_min(0) * (ty1 - ty0).clamp_min(0)
+    union = ap + at - inter
+    iou_v = inter / union.clamp_min(1e-6)
+    cx0 = torch.minimum(px0, tx0)
+    cy0 = torch.minimum(py0, ty0)
+    cx1 = torch.maximum(px1, tx1)
+    cy1 = torch.maximum(py1, ty1)
+    c = (cx1 - cx0).clamp_min(0) * (cy1 - cy0).clamp_min(0)
+    giou = iou_v - (c - union) / c.clamp_min(1e-6)
+    return (1.0 - giou).mean()
+
+
+#: proposal 的四個角在「正規化位移」座標系裡的位置（左上/右上/右下/左下），
+#: 用來把模型輸出的位移還原成可以算 IoU 的框。寬高都是 1。
+_UNIT_CORNERS = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+
+
 class CornerRefiner:
     """每個模態一個小 CNN，輸入 48×48 crop、輸出 8 個正規化位移。"""
 
-    def __init__(self, epochs=8, batch=256, lr=2e-3, device="auto", seed=0, width=24):
+    def __init__(self, epochs=8, batch=256, lr=2e-3, device="auto", seed=0, width=24,
+                 giou_weight=0.0):
         self.models = {}
         self.width = width
         self.epochs = epochs
@@ -215,6 +277,8 @@ class CornerRefiner:
         self.lr = lr
         self.device = pick_device(device)
         self.seed = seed
+        #: GIoU 項的權重。0 = 只用角點 L1（第一版）
+        self.giou_weight = giou_weight
 
     def fit(self, X, Y, modality):
         import torch
@@ -232,6 +296,8 @@ class CornerRefiner:
             opt, max_lr=self.lr, total_steps=max(1, self.epochs * ((n + self.batch - 1) // self.batch))
         )
         lossf = torch.nn.SmoothL1Loss(beta=0.05)
+        base = torch.tensor(_UNIT_CORNERS, dtype=torch.float32,
+                            device=self.device).reshape(1, 8)
         m.train()
         g = torch.Generator().manual_seed(self.seed)
         for _ in range(self.epochs):
@@ -241,7 +307,12 @@ class CornerRefiner:
                 xb = xt[sel].to(self.device)
                 yb = yt[sel].to(self.device)
                 opt.zero_grad()
-                loss = lossf(m(xb), yb)
+                out = m(xb)
+                loss = lossf(out, yb)
+                if self.giou_weight:
+                    loss = loss + self.giou_weight * _giou_loss(
+                        base + out, base + yb, torch
+                    )
                 loss.backward()
                 opt.step()
                 sched.step()

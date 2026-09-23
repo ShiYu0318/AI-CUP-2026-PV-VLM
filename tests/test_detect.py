@@ -169,3 +169,29 @@ def test_crop_box_stays_inside_the_image():
     x0, y0, x1, y1, w, h = crop_box([(0, 0), (10, 0), (10, 6), (0, 6)], (20, 20))
     assert 0 <= x0 < x1 <= 20 and 0 <= y0 < y1 <= 20
     assert w == 10 and h == 6
+
+
+def test_giou_loss_is_zero_for_identical_boxes():
+    import torch
+
+    from pvvlm.refine import _giou_loss
+
+    a = torch.tensor([[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]])
+    assert abs(float(_giou_loss(a, a, torch))) < 1e-6
+
+
+def test_giou_punishes_a_concentrated_error_more_than_an_equal_spread_one():
+    """加 GIoU 項的真正理由：L1 對四個角可加，IoU 不是。
+
+    同樣的 L1 總量，誤差集中在一個角比分散在四個角傷得更重——
+    外框由極值決定，一個角跑掉就把整個框撐開。
+    """
+    import torch
+
+    from pvvlm.refine import _giou_loss
+
+    a = torch.tensor([[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]])
+    spread = torch.tensor([[0.125, 0.0, 1.125, 0.0, 1.125, 1.0, 0.125, 1.0]])
+    concentrated = torch.tensor([[0.0, 0.0, 1.5, 0.0, 1.0, 1.0, 0.0, 1.0]])
+    assert abs(float((spread - a).abs().sum()) - float((concentrated - a).abs().sum())) < 1e-6
+    assert float(_giou_loss(concentrated, a, torch)) > float(_giou_loss(spread, a, torch))

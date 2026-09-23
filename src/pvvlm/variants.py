@@ -253,9 +253,10 @@ def _xseg_e2e_clf_L3(root, train_indices, seed=0):
     )
 
 
-def _fit_refiner(root, train_indices, seg, seed=0, epochs=8, jitter=0, width=24):
+def _fit_refiner(root, train_indices, seg, seed=0, epochs=8, jitter=0, width=24,
+                 giou_weight=0.0):
     """在訓練折上訓練四角精修模型（每個模態一個）。"""
-    ref = CornerRefiner(epochs=epochs, seed=seed, width=width)
+    ref = CornerRefiner(epochs=epochs, seed=seed, width=width, giou_weight=giou_weight)
     for m in ("EO", "IR"):
         X, Y = build_dataset(root, train_indices, m, seg[m], jitter=jitter, seed=seed)
         ref.fit(X, Y, m)
@@ -316,9 +317,33 @@ def _refine_v2_clf_L3(root, train_indices, seed=0):
     )
 
 
+def _refine_iou_clf_L3(root, train_indices, seed=0):
+    """`refine_clf_L3` ＋ 損失加上 **GIoU 項**（對齊評分函數而不是角點距離）。
+
+    同一條原則在這個專案已經吃過兩次紅利：
+    根因用群內 medoid（最大化期望 BERTScore）、分類門檻對齊端到端 macro F1。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    ref = _fit_refiner(root, train_indices, seg, seed=seed, giou_weight=0.5)
+    clf = ModuleClassifier(random_state=seed)
+    th = {}
+    for m in ("EO", "IR"):
+        X, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        clf.fit(X, y, m)
+        th[m], _ = fit_threshold_for_f1(clf, X, y, m)
+    return Pipeline(
+        segment=segment_refined(seg, ref),
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "refine_clf_L3": _refine_clf_L3,
+    "refine_iou_clf_L3": _refine_iou_clf_L3,
     "refine_v2_clf_L3": _refine_v2_clf_L3,
     "xseg_e2e_clf_L3": _xseg_e2e_clf_L3,
     "xseg_nb_clf_L3": _xseg_nb_clf_L3,
