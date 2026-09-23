@@ -848,9 +848,48 @@ def _count_e2e_L3(root, train_indices, seed=0):
     )
 
 
+def _countrot_ens_cnnclf_L3(root, train_indices, seed=0):
+    """現行 production ＋ **計數器同時預測旋轉角、在轉正的座標裡切格**。
+
+    失敗診斷（RESULTS.md §11.1）：**最差 10% 的影像貢獻了 70%（EO）/ 87%（IR）
+    的漏配**，而那些影像偏離軸對齊的中位角度是 **28.9°**（全體 2.8°）。
+    軸對齊的 nx×ny 均勻切格在斜向陣列上根本不可能對。
+
+    ⚠️ §2.8 否決過旋轉正規化，但那是用 `minAreaRect` 的角度
+       （被輪廓外形主導）。現在角度是**學**出來的——前提不同，所以重試。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = segment_counted(seg, counter, ref, use_angle=True)
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], refiner=ref)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        n = min(len(Xf), len(Xc))
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "count_e2e_L3": _count_e2e_L3,
+    "countrot_ens_cnnclf_L3": _countrot_ens_cnnclf_L3,
     "count_ens_cnnclf_L3": _count_ens_cnnclf_L3,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
     "refine_ens_cnn2_L3": _refine_ens_cnn2_L3,

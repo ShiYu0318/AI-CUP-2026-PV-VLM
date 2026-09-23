@@ -35,6 +35,10 @@ from .refine import pick_device
 CROP = 64
 #: 支援的格子數上限（含）。實測連通區最多約 12×8
 MAX_N = 12
+#: 旋轉角的分箱數（0~90°，格點在 90° 下同構）
+N_ANG = 18
+#: 每一箱的角度寬度
+ANG_STEP = 90.0 / N_ANG
 
 
 def component_crops(gray, mask_labels, stats, min_area=100):
@@ -73,29 +77,78 @@ def build_grid_model(width=24, n_scalar=4):
             w1, w2, w3 = width, width * 2, width * 4
             self.conv = nn.Sequential(blk(1, w1), blk(w1, w2), blk(w2, w3),
                                       nn.AdaptiveAvgPool2d(1), nn.Flatten())
-            self.head = nn.Sequential(
-                nn.Linear(w3 + n_scalar, 96), nn.ReLU(inplace=True),
-                nn.Dropout(0.1), nn.Linear(96, 2 * MAX_N),
+            self.trunk = nn.Sequential(
+                nn.Linear(w3 + n_scalar, 96), nn.ReLU(inplace=True), nn.Dropout(0.1),
             )
+            self.grid = nn.Linear(96, 2 * MAX_N)
+            #: 第三個頭：格點的旋轉角。⚠️ 與 (nx, ny) **共用主幹**——
+            #: 「幾行幾列」與「轉了幾度」看的是同一組格線，分開學等於重複學習。
+            self.ang = nn.Linear(96, N_ANG)
 
         def forward(self, img, scal):
-            z = torch.cat([self.conv(img), scal], 1)
-            return self.head(z).view(-1, 2, MAX_N)
+            z = self.trunk(torch.cat([self.conv(img), scal], 1))
+            return self.grid(z).view(-1, 2, MAX_N), self.ang(z)
 
     return Net()
 
 
-def grid_targets(quads_in_component, comp_box):
+def dominant_angle(quads):
+    """一組框的主導長邊角度（0~90°，格點在 90° 下同構）。"""
+    import math
+
+    angs = []
+    for q in quads:
+        best = (0.0, 0.0)
+        n = len(q)
+        for i in range(n):
+            x1, y1 = q[i]
+            x2, y2 = q[(i + 1) % n]
+            d = math.hypot(x2 - x1, y2 - y1)
+            if d > best[0]:
+                best = (d, math.degrees(math.atan2(y2 - y1, x2 - x1)))
+        angs.append(best[1] % 90.0)
+    if not angs:
+        return 0.0
+    # ⚠️ 角度是環狀的（89° 與 1° 只差 2°），直接取中位數會在 0/90 交界翻車。
+    #    改用「把角度乘 4 映到單位圓上取平均」——90° 週期對應圓上一整圈。
+    import numpy as _np
+
+    th = _np.deg2rad(_np.asarray(angs) * 4.0)
+    m = _np.arctan2(_np.sin(th).mean(), _np.cos(th).mean())
+    return float((_np.rad2deg(m) / 4.0) % 90.0)
+
+
+def rotate_pts(pts, deg, cx, cy):
+    import math
+
+    t = math.radians(deg)
+    c, s = math.cos(t), math.sin(t)
+    out = []
+    for x, y in pts:
+        dx, dy = x - cx, y - cy
+        out.append((cx + dx * c - dy * s, cy + dx * s + dy * c))
+    return out
+
+
+def grid_targets(quads_in_component, comp_box, angle=0.0):
     """由落在這個連通區裡的 GT 框推出 (nx, ny)。
 
     用**不同的 x 中心 / y 中心的群數**來數，而不是直接數框——
     2×3 與 6×1 的框數一樣但格子形狀完全不同。
+
+    `angle` 非零時，先把質心轉回軸對齊再數。
+    ⚠️ 這一步不能省：旋轉陣列的質心在原座標下 x 與 y 都是連續分布的，
+       數出來的群數會遠大於真實的行列數。
     """
     x, y, w, h, _ = comp_box
     if not quads_in_component:
         return None
-    cx = sorted(np.mean([p[0] for p in q]) for q in quads_in_component)
-    cy = sorted(np.mean([p[1] for p in q]) for q in quads_in_component)
+    cen = [(float(np.mean([p[0] for p in q])), float(np.mean([p[1] for p in q])))
+           for q in quads_in_component]
+    if angle:
+        cen = rotate_pts(cen, -angle, x + w / 2.0, y + h / 2.0)
+    cx = sorted(c[0] for c in cen)
+    cy = sorted(c[1] for c in cen)
 
     def n_clusters(vals, span):
         if not vals:
@@ -115,7 +168,8 @@ def grid_targets(quads_in_component, comp_box):
 class GridCounter:
     """每個模態一個小 CNN，輸出連通區的 (nx, ny)。"""
 
-    def __init__(self, epochs=14, batch=128, lr=2e-3, device="auto", seed=0, width=24):
+    def __init__(self, epochs=14, batch=128, lr=2e-3, device="auto", seed=0, width=24,
+                 angle_weight=0.0):
         self.models = {}
         self.epochs = epochs
         self.batch = batch
@@ -123,6 +177,13 @@ class GridCounter:
         self.device = pick_device(device)
         self.seed = seed
         self.width = width
+        #: 角度頭的損失權重。**預設 0.0＝關閉**。
+        #: ⚠️ 實測（RESULTS.md §11.2）權重 0.5 時：
+        #:    格數準確率 EO 0.986→0.964、IR 0.983→**0.909**，
+        #:    而明顯旋轉的連通區角度只有 40% 落在 ±5° 內。
+        #:    只有約 1.5% 的連通區明顯旋轉（65/4270），樣本太少學不起來，
+        #:    卻要全體付容量的代價——**角度頭搶走了主任務的容量**。
+        self.angle_weight = angle_weight
 
     def fit(self, X, S, Y, modality):
         import torch
@@ -147,9 +208,10 @@ class GridCounter:
             for k in range(0, n, self.batch):
                 sel = perm[k : k + self.batch]
                 opt.zero_grad()
-                out = m(xt[sel].to(self.device), st[sel].to(self.device))
+                g_out, a_out = m(xt[sel].to(self.device), st[sel].to(self.device))
                 yb = yt[sel].to(self.device)
-                loss = lossf(out[:, 0], yb[:, 0]) + lossf(out[:, 1], yb[:, 1])
+                loss = (lossf(g_out[:, 0], yb[:, 0]) + lossf(g_out[:, 1], yb[:, 1])
+                        + self.angle_weight * lossf(a_out, yb[:, 2]))
                 loss.backward()
                 opt.step()
                 sched.step()
@@ -158,7 +220,7 @@ class GridCounter:
         return self
 
     def predict(self, X, S, modality, with_conf=False):
-        """回傳 (N, 2) 的 (nx, ny)；`with_conf=True` 時另外回傳 (N,) 的信心。
+        """回傳 ((N,2) 的 (nx,ny), (N,) 的角度°)；`with_conf=True` 時多回傳信心。
 
         信心取 nx 與 ny 兩個 softmax 最大機率的**較小值**——
         兩個都要對，格子才會對，所以瓶頸是比較沒把握的那一軸。
@@ -168,20 +230,24 @@ class GridCounter:
         m = self.models.get(modality)
         if m is None or len(X) == 0:
             n = np.ones((len(X), 2), np.int64)
-            return (n, np.zeros(len(X), np.float32)) if with_conf else n
-        outs, confs = [], []
+            a = np.zeros(len(X), np.float32)
+            return (n, a, np.zeros(len(X), np.float32)) if with_conf else (n, a)
+        outs, angs, confs = [], [], []
         with torch.no_grad():
             xt = torch.from_numpy(X).unsqueeze(1)
             st = torch.from_numpy(S)
             for k in range(0, len(xt), 256):
-                o = m(xt[k : k + 256].to(self.device), st[k : k + 256].to(self.device))
-                outs.append(o.argmax(dim=2).cpu().numpy())
-                p = torch.softmax(o, dim=2).max(dim=2).values
+                g_out, a_out = m(xt[k : k + 256].to(self.device),
+                                 st[k : k + 256].to(self.device))
+                outs.append(g_out.argmax(dim=2).cpu().numpy())
+                angs.append(a_out.argmax(dim=1).cpu().numpy())
+                p = torch.softmax(g_out, dim=2).max(dim=2).values
                 confs.append(p.min(dim=1).values.cpu().numpy())
         nxny = np.concatenate(outs).astype(np.int64) + 1
+        ang = np.concatenate(angs).astype(np.float32) * ANG_STEP
         if not with_conf:
-            return nxny
-        return nxny, np.concatenate(confs).astype(np.float32)
+            return nxny, ang
+        return nxny, ang, np.concatenate(confs).astype(np.float32)
 
 
 def build_grid_dataset(root, indices, modality, seg_params, min_area=100):
@@ -219,24 +285,43 @@ def build_grid_dataset(root, indices, modality, seg_params, min_area=100):
                 if k in by_comp:
                     by_comp[k].append(sh.points)
         for patch, scal, box in comps:
-            t = grid_targets(by_comp.get(box[4], []), box)
+            qs = by_comp.get(box[4], [])
+            ang = dominant_angle(qs)
+            t = grid_targets(qs, box, ang)
             if t is None:
                 continue
+            t = (t[0], t[1], min(N_ANG - 1, int(round(ang / ANG_STEP)) % N_ANG))
             Xs.append(patch)
             Ss.append(scal)
-            Ys.append([t[0] - 1, t[1] - 1])
+            Ys.append([t[0] - 1, t[1] - 1, t[2]])
     if not Xs:
         return (np.zeros((0, CROP, CROP), np.float32),
-                np.zeros((0, 4), np.float32), np.zeros((0, 2), np.int64))
+                np.zeros((0, 4), np.float32), np.zeros((0, 3), np.int64))
     return np.stack(Xs), np.stack(Ss), np.asarray(Ys, np.int64)
 
 
 def detect_panels_counted(image_path, counter, modality, threshold=12, min_area=100,
-                          open_ksize=3, min_fill=0.25):
-    """門檻 → 連通區 → **用 CNN 預測的 (nx, ny) 均勻切格** → 四邊形。
+                          open_ksize=3, min_fill=0.25, use_angle=False, min_angle=6.0):
+    """門檻 → 連通區 → **用 CNN 預測的 (nx, ny, 角度) 切格** → 四邊形。
 
-    與 `detect_panels_grid` 的唯一差別是 (nx, ny) 從哪來：
-    那邊是 `round(w / 低分位數估的單片寬)`，這邊是學出來的。
+    與 `detect_panels_grid` 的差別是 (nx, ny) 從哪來：那邊是
+    `round(w / 低分位數估的單片寬)`，這邊是學出來的。
+
+    `use_angle=True` 時還會把連通區轉回軸對齊再切，切完把角點轉回去。
+    ⚠️ 預設是 **False**——它是一個要獨立過 gate 的改動，
+       不能因為程式碼加上去了就靜悄悄地改變現行 production 的行為。
+
+    為什麼需要角度（RESULTS.md §11.1）
+    ----------------------------------
+    失敗診斷顯示**最差 10% 的影像貢獻了 70%（EO）/ 87%（IR）的漏配**，
+    而那些影像偏離軸對齊的中位角度是 **28.9°**（全體是 2.8°）。
+    軸對齊的 nx×ny 均勻切格在斜向陣列上**根本不可能對**。
+
+    ⚠️ §2.8 否決過「旋轉正規化」，但那是用 `minAreaRect` 的角度——
+       它被**輪廓外形**主導而不是格線方向。現在角度是**學**出來的，前提不同。
+
+    ⚠️ `min_angle` 是保護：只有明顯旋轉時才轉。
+       90% 的影像偏離 < 3°，為那些圖做旋轉只會引入重取樣誤差。
     """
     import cv2
 
@@ -252,11 +337,20 @@ def detect_panels_counted(image_path, counter, modality, threshold=12, min_area=
         return []
     X = np.stack([c[0] for c in comps])
     Sc = np.stack([c[1] for c in comps])
-    nxny = counter.predict(X, Sc, modality)
+    nxny, _ = counter.predict(X, Sc, modality)
     out = []
     for (patch, scal, (x, y, w, h, k)), (nx, ny) in zip(comps, nxny):
         sm = (lab[y : y + h, x : x + w] == k).astype(np.uint8)
         nx, ny = int(max(1, min(MAX_N, nx))), int(max(1, min(MAX_N, ny)))
+        # ⚠️ 角度用**梯度方向直方圖**估，不是用計數器的角度頭——
+        #    後者在真正旋轉的連通區上只有 40% 落在 ±5°（見 `gradient_angle`）。
+        ang = gradient_angle(gray[y : y + h, x : x + w], sm) if use_angle else 0.0
+        dev = min(float(ang), 90.0 - float(ang))
+        if use_angle and nx * ny > 1 and dev >= min_angle:
+            pieces = _split_rotated(sm, x, y, nx, ny, float(ang), min_fill)
+            if pieces:
+                out.extend(pieces)
+                continue
         if nx * ny > 1:
             pieces = split_uniform(sm, x, y, nx, ny, min_fill)
             if pieces:
@@ -267,3 +361,87 @@ def detect_panels_counted(image_path, counter, modality, threshold=12, min_area=
             q = quad_from_contour(max(cnts, key=cv2.contourArea))
             out.append([(px + x, py + y) for px, py in q])
     return out
+
+
+def gradient_angle(gray, mask, mag_pct=75):
+    """從**連通區內部的梯度方向**估格線方向（0~90°）。
+
+    為什麼不用學的（RESULTS.md §11.3）
+    ----------------------------------
+    實測在**明顯旋轉（≥6°）的連通區**上：
+
+        學習式角度頭（與格數共用主幹）  誤差 ≤5° 的比例 0.40
+        梯度方向直方圖                EO **0.975** / IR **0.872**
+
+    而且角度頭還會把格數準確率從 0.986 拖到 0.964（EO）、0.983 → 0.909（IR）。
+
+    ⚠️ 這與 CNN 計數器的結論**相反**，而兩者都對：
+       「切成幾片」原本是**啟發式的啟發式**（猜單片寬再四捨五入），
+       所以值得學；「轉了幾度」是**影像裡的直接物理量**（格線方向），
+       而且明顯旋轉的樣本只佔 1.5%——學不起來，也不需要學。
+
+    ⚠️ 角度是 90° 週期的（格點在 90° 旋轉下同構），
+       所以取環狀平均時要先乘 4，直接平均會在 0/90 交界翻車。
+    """
+    import cv2
+
+    g = gray.astype(np.float32)
+    gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3)
+    mag = np.hypot(gx, gy)
+    inside = mask > 0
+    if inside.sum() < 30:
+        return 0.0
+    thr = np.percentile(mag[inside], mag_pct)
+    m = inside & (mag > thr)
+    if m.sum() < 30:
+        return 0.0
+    # 邊緣方向 = 梯度方向 + 90°；再對 90° 取模
+    th = (np.arctan2(gy[m], gx[m]) + np.pi / 2) % (np.pi / 2)
+    w = mag[m]
+    z = (np.exp(1j * th * 4) * w).sum() / w.sum()
+    return float(np.rad2deg(np.angle(z)) / 4.0 % 90.0)
+
+
+def _split_rotated(sub_mask, x0, y0, nx, ny, angle_deg, min_fill=0.25):
+    """把連通區轉回軸對齊、均勻切成 nx×ny、再把每一格的四角轉回原影像。
+
+    ⚠️ 輸出的是**傾斜的四邊形**（不是軸對齊框）。這正是要的——
+       GT 本來就是傾斜的四邊形，而 TIoU 的 Ct/Ot 兩項都會罰軸對齊外框
+       在斜向模組上多出來的空白角。
+    """
+    import cv2
+
+    h, w = sub_mask.shape
+    cx, cy = w / 2.0, h / 2.0
+    M = cv2.getRotationMatrix2D((cx, cy), angle_deg, 1.0)
+    # 轉正之後的外接尺寸，避免把內容轉出畫面
+    import math
+
+    t = math.radians(angle_deg)
+    nw = int(abs(w * math.cos(t)) + abs(h * math.sin(t))) + 2
+    nh = int(abs(w * math.sin(t)) + abs(h * math.cos(t))) + 2
+    M[0, 2] += nw / 2.0 - cx
+    M[1, 2] += nh / 2.0 - cy
+    rot = cv2.warpAffine(sub_mask, M, (nw, nh), flags=cv2.INTER_NEAREST)
+    ys, xs = np.where(rot > 0)
+    if len(ys) < 4:
+        return None
+    rx0, rx1, ry0, ry1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+
+    inv = cv2.invertAffineTransform(M)
+    gx = np.linspace(rx0, rx1, nx + 1)
+    gy = np.linspace(ry0, ry1, ny + 1)
+    out = []
+    for r in range(ny):
+        for c in range(nx):
+            a0, b0 = int(round(gy[r])), int(round(gy[r + 1]))
+            c0, d0 = int(round(gx[c])), int(round(gx[c + 1]))
+            cell = rot[a0:b0, c0:d0]
+            if cell.size == 0 or cell.mean() < min_fill:
+                continue
+            corners = np.array([[gx[c], gy[r]], [gx[c + 1], gy[r]],
+                                [gx[c + 1], gy[r + 1]], [gx[c], gy[r + 1]]], np.float32)
+            back = corners @ inv[:, :2].T + inv[:, 2]
+            out.append([(float(px + x0), float(py + y0)) for px, py in back])
+    return out or None

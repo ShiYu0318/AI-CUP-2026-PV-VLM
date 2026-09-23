@@ -55,7 +55,7 @@ def segment_grid(params):
     return _seg
 
 
-def segment_counted(params, counter, refiner=None):
+def segment_counted(params, counter, refiner=None, use_angle=False):
     """**用 CNN 預測的 (nx, ny) 切格**，再（選用）套四角精修。
 
     ⚠️ 這條路徑**不吃 `target_count`**（跨模態切分錨點）。
@@ -70,6 +70,7 @@ def segment_counted(params, counter, refiner=None):
         quads = detect_panels_counted(
             image_path, counter, modality,
             threshold=params[modality].get("threshold", 12),
+            use_angle=use_angle,
         )
         if refiner is None or not quads:
             return quads
