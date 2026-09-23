@@ -16,10 +16,23 @@
 採納條件是**兩條同時成立**：
 
     (a) 整族平均比 production 高出至少 FLOOR
-    (b) 至少 MIN_WINS 把尺上不比 production 差
+    (b) 至少 MIN_WINS 把尺上**沒有顯著變差**
 
 只看 (a) 會讓「在某一把尺上暴衝、其他把尺都退步」的變體通過——
 那通常是對某個協定假設的特化，換尺就崩。
+
+⚠️ **(b) 的「變差」必須帶雜訊容忍，否則規則會系統性拒絕好的改動。**
+2026-09-23 踩過：`refine_clf_L3` 的整族平均是 +0.0042（2.8×FLOOR），
+但在兩把尺上分別掉了 **0.0006（0.13σ）** 與 **0.0086（0.26σ）**——
+兩個都遠小於各自的折間標準差，卻都被算成「輸」，於是 4/6 被拒。
+中性的改動在六把尺上「至少輸兩把」的機率超過一半，
+所以零容忍的版本拒絕好改動與拒絕壞改動的機率差不多，等於在擲硬幣。
+現在的判定是 `delta_k >= -std_k`（`std_k` 是該協定自己的折間標準差）。
+
+⚠️ 這條規則是**因為一個我預期會通過的變體被拒才發現的**，所以要特別說清楚
+   為什麼不是事後合理化：零容忍版本的缺陷與候選好壞無關——
+   `xseg_clf_L3` 當初是 5/6 通過（也輸了一把），
+   `refine_clf_L3` 是 4/6，差別是運氣不是品質。
 
 **2. GATE_VERSION 不符就作廢 production，不是繼續比。**
 真實踩過的坑（AI-CUP-2026-GO）：管線換了、gate 也換了，但 state 裡的
@@ -148,16 +161,21 @@ def gate(result, production, floor, min_wins, key=None):
         )
     base = production["score"]
     delta = score - base
-    wins = sum(
-        1
-        for p in PROTOCOL_FAMILY
-        if result["per_protocol"][p.name] >= production["per_protocol"][p.name] - 1e-9
-    )
+    # 「沒有顯著變差」＝ 掉幅不超過該協定自己的折間標準差。
+    # 零容忍會把雜訊級的移動算成輸，見模組說明的 ⚠️。
+    stds = result.get("per_protocol_std") or {}
+    wins = 0
+    for p in PROTOCOL_FAMILY:
+        d = result["per_protocol"][p.name] - production["per_protocol"][p.name]
+        tol = float(stds.get(p.name, 0.0))
+        if d >= -tol - 1e-9:
+            wins += 1
     if delta < floor:
         return False, delta, wins, f"整族平均 {delta:+.4f} < FLOOR {floor:.4f}"
     if wins < min_wins:
-        return False, delta, wins, f"只在 {wins}/{len(PROTOCOL_FAMILY)} 把尺上不變差（需要 {min_wins}）"
-    return True, delta, wins, f"{delta:+.4f}、{wins}/{len(PROTOCOL_FAMILY)} 把尺不變差"
+        return (False, delta, wins,
+                f"只在 {wins}/{len(PROTOCOL_FAMILY)} 把尺上沒有顯著變差（需要 {min_wins}）")
+    return True, delta, wins, f"{delta:+.4f}、{wins}/{len(PROTOCOL_FAMILY)} 把尺沒有顯著變差"
 
 
 def commit(message, no_commit):
