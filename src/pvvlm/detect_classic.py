@@ -588,11 +588,19 @@ def detect_panels_gradcut(image_path, threshold=DEFAULT_THRESHOLD, min_area=100,
 SEGMENTERS = {
     "grid": lambda path, **kw: detect_panels_grid(path, **kw),
     "gradcut": lambda path, **kw: detect_panels_gradcut(path, **kw),
+    "snap": lambda path, **kw: detect_panels_grid_snap(path, **kw),
 }
 
 #: 每個切分器自己的候選參數（與門檻一起搜尋）
 SEG_PARAM_GRID = {
     "grid": [{"unit_q": q} for q in UNIT_Q_GRID],
+    # 「尺寸決定片數、梯度決定位置」。`snap_frac` 太大會退化成梯度切分
+    # （被電池格線帶走），所以上限壓在 0.5。
+    "snap": [
+        {"unit_q": q, "snap_frac": sf}
+        for q in UNIT_Q_GRID
+        for sf in (0.20, 0.35, 0.50)
+    ],
     "gradcut": [
         {"prominence_frac": pf, "min_distance": md}
         for pf in (0.15, 0.20, 0.30, 0.45)
@@ -833,3 +841,176 @@ def fit_degenerate_ratio(root, indices, seg_params, grid=(0.0, 0.3, 0.5, 0.7, 0.
         if s > best_s:
             best, best_s = ratio, s
     return best, best_s
+
+
+def _snap_cuts(cuts, profile, window):
+    """把均勻切線吸附到附近最強的梯度峰上。
+
+    為什麼是「尺寸決定片數、梯度決定位置」（RESULTS.md §2.14）
+    ----------------------------------------------------------
+    `detect_panels_gradcut` 用梯度同時決定**切幾刀**與**切在哪**，
+    結果被面板內部的電池格線帶著走，EO 的 precision 從 0.88 崩到 0.13。
+    但診斷顯示現在的瓶頸不是片數而是位置：
+    **19.5% 的 GT 最佳 IoU 落在 0~0.5 之間**——框到了但不夠準，配不上。
+
+    所以把兩件事拆開：片數仍由「估計的單片尺寸」決定（穩），
+    位置則在均勻格線附近的小窗內吸附到最強的梯度峰（準）。
+    """
+    if window < 1 or len(profile) < 3:
+        return cuts
+    p = np.asarray(profile, np.float32)
+    n = len(p)
+    out = []
+    for c in cuts:
+        lo = max(1, int(c - window))
+        hi = min(n - 1, int(c + window) + 1)
+        if hi <= lo:
+            out.append(c)
+            continue
+        seg = p[lo:hi]
+        out.append(int(lo + int(np.argmax(seg))))
+    # 吸附後可能撞在一起，保持嚴格遞增
+    ded = []
+    for c in out:
+        if not ded or c > ded[-1]:
+            ded.append(c)
+    return ded
+
+
+def detect_panels_grid_snap(image_path, threshold=DEFAULT_THRESHOLD, min_area=100,
+                            open_ksize=3, unit_q=0.35, max_split=12,
+                            snap_frac=0.25, min_fill=0.25, target_count=None):
+    """門檻 → 連通區 → 依尺寸決定片數 → **切線吸附到梯度峰** → 四邊形。
+
+    `snap_frac`：吸附窗寬佔一格寬的比例。太大就退化成梯度切分（會被格線帶走），
+    太小就等於不吸附。
+    """
+    gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        raise FileNotFoundError(image_path)
+    g = gray.astype(np.float32)
+    mask = foreground_mask(gray, threshold, open_ksize)
+    gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3))
+    gy = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    keep = [(stats[k][0], stats[k][1], stats[k][2], stats[k][3], k)
+            for k in range(1, n) if stats[k][4] >= min_area]
+    if not keep:
+        return []
+    unit = _unit_size(keep, unit_q)
+    if target_count:
+        total = float(sum(w * h for _, _, w, h, _ in keep))
+        ua = total / max(1, target_count)
+        if ua > 1:
+            unit = (float(np.sqrt(ua * MODULE_ASPECT)), float(np.sqrt(ua / MODULE_ASPECT)))
+    out = []
+    for x, y, w, h, k in keep:
+        sm = lab[y : y + h, x : x + w] == k
+        nx = ny = 1
+        if unit and unit[0] > 1 and unit[1] > 1:
+            nx = min(max_split, max(1, int(round(w / unit[0]))))
+            ny = min(max_split, max(1, int(round(h / unit[1]))))
+        if nx * ny <= 1:
+            cnts, _ = cv2.findContours(sm.astype(np.uint8), cv2.RETR_EXTERNAL,
+                                       cv2.CHAIN_APPROX_SIMPLE)
+            if cnts:
+                q = quad_from_contour(max(cnts, key=cv2.contourArea))
+                out.append([(px + x, py + y) for px, py in q])
+            continue
+        col = (gx[y : y + h, x : x + w] * sm).sum(0) / np.maximum(sm.sum(0), 1)
+        row = (gy[y : y + h, x : x + w] * sm).sum(1) / np.maximum(sm.sum(1), 1)
+        xs_u = [round(j * w / nx) for j in range(1, nx)]
+        ys_u = [round(j * h / ny) for j in range(1, ny)]
+        xs = [0] + _snap_cuts(xs_u, col, snap_frac * w / nx) + [w]
+        ys = [0] + _snap_cuts(ys_u, row, snap_frac * h / ny) + [h]
+        for a0, b0 in zip(ys[:-1], ys[1:]):
+            for c0, d0 in zip(xs[:-1], xs[1:]):
+                sub = sm[a0:b0, c0:d0]
+                if sub.size == 0 or sub.mean() < min_fill:
+                    continue
+                ry = np.where(sub.any(1))[0]
+                rx = np.where(sub.any(0))[0]
+                if len(ry) < 2 or len(rx) < 2:
+                    continue
+                yy0, yy1 = a0 + int(ry[0]), a0 + int(ry[-1]) + 1
+                xx0, xx1 = c0 + int(rx[0]), c0 + int(rx[-1]) + 1
+                out.append([
+                    (float(x + xx0), float(y + yy0)), (float(x + xx1), float(y + yy0)),
+                    (float(x + xx1), float(y + yy1)), (float(x + xx0), float(y + yy1)),
+                ])
+    return out
+
+
+def detect_panels_adaptive(image_path, threshold=DEFAULT_THRESHOLD, min_area=100,
+                           open_ksize=3, unit_q=0.35, max_split=12,
+                           levels=8, min_piece_frac=0.25, target_count=None):
+    """門檻 → 連通區 → **每個連通區自己往上調門檻，直到裂成估計的片數** → 四邊形。
+
+    為什麼是逐連通區而不是整張圖（RESULTS.md §2.15）
+    -------------------------------------------------
+    全域門檻必須同時滿足「亮模組不要被切碎」與「暗模組之間的接縫要打開」，
+    一張圖裡有遠近差異時這兩件事會互相衝突。
+    逐連通區調門檻把這個衝突拆開：每一塊只要負責自己。
+
+    停止條件是「裂出來的塊數達到由尺寸估計的目標」，
+    而不是「裂得愈多愈好」——後者會一路裂到電池格線。
+    """
+    gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        raise FileNotFoundError(image_path)
+    mask = foreground_mask(gray, threshold, open_ksize)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    keep = [(stats[k][0], stats[k][1], stats[k][2], stats[k][3], k)
+            for k in range(1, n) if stats[k][4] >= min_area]
+    if not keep:
+        return []
+    unit = _unit_size(keep, unit_q)
+    if target_count:
+        total = float(sum(w * h for _, _, w, h, _ in keep))
+        ua = total / max(1, target_count)
+        if ua > 1:
+            unit = (float(np.sqrt(ua * MODULE_ASPECT)), float(np.sqrt(ua / MODULE_ASPECT)))
+
+    out = []
+    for x, y, w, h, k in keep:
+        sm = (lab[y : y + h, x : x + w] == k).astype(np.uint8)
+        sg = gray[y : y + h, x : x + w]
+        want = 1
+        if unit and unit[0] > 1 and unit[1] > 1:
+            want = min(max_split ** 2,
+                       max(1, int(round(w / unit[0])) * max(1, int(round(h / unit[1])))))
+        best_pieces = None
+        if want > 1:
+            vals = sg[sm > 0]
+            lo = float(np.percentile(vals, 5)) if vals.size else threshold
+            hi = float(np.percentile(vals, 60)) if vals.size else threshold
+            min_area_piece = max(4.0, min_piece_frac * (w * h) / want)
+            for t in np.linspace(lo, hi, levels):
+                m2 = ((sg > t) & (sm > 0)).astype(np.uint8)
+                n2, lab2, st2, _ = cv2.connectedComponentsWithStats(m2, connectivity=8)
+                pieces = [j for j in range(1, n2) if st2[j][4] >= min_area_piece]
+                if len(pieces) <= 1:
+                    continue
+                # 只接受「還沒超過目標」的最細分割：超過就是切到格線了
+                if len(pieces) <= want:
+                    best_pieces = (lab2, pieces)
+                else:
+                    break
+        if best_pieces is None:
+            cnts, _ = cv2.findContours(sm, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if cnts:
+                q = quad_from_contour(max(cnts, key=cv2.contourArea))
+                out.append([(px + x, py + y) for px, py in q])
+            continue
+        lab2, pieces = best_pieces
+        for j in pieces:
+            ys, xs = np.where(lab2 == j)
+            if len(ys) < 4:
+                continue
+            out.append([
+                (float(x + xs.min()), float(y + ys.min())),
+                (float(x + xs.max() + 1), float(y + ys.min())),
+                (float(x + xs.max() + 1), float(y + ys.max() + 1)),
+                (float(x + xs.min()), float(y + ys.max() + 1)),
+            ])
+    return out

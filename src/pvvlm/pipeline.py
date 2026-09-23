@@ -68,7 +68,7 @@ def segment_fitted(params):
 
     def _seg(image_path, modality, target_count=None):
         pr = params[modality]
-        if target_count and pr.get("method") == "grid":
+        if target_count and pr.get("method") in ("grid", "snap"):
             pr = dict(pr, target_count=target_count)
         return segment_with(pr, image_path)
 
