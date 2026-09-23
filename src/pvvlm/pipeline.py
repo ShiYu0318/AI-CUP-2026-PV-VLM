@@ -55,7 +55,7 @@ def segment_grid(params):
     return _seg
 
 
-def segment_refined(params, refiner):
+def segment_refined(params, refiner, passes=1):
     """擬合的切分器 ＋ **學習式四角精修**。
 
     精修接在切分之後、分類之前，所以分類器看到的就是最終的框。
@@ -70,7 +70,7 @@ def segment_refined(params, refiner):
         if refiner is None or not quads:
             return quads
         gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
-        return refiner.refine(gray, quads, modality, cv2)
+        return refiner.refine(gray, quads, modality, cv2, passes=passes)
 
     return _seg
 

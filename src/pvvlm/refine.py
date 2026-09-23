@@ -285,6 +285,40 @@ def _giou_loss(pred, target, torch):
 _UNIT_CORNERS = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
 
 
+class EnsembleRefiner:
+    """多個 seed 的 `CornerRefiner`，角點位移取平均。
+
+    這是最後一個還沒試過的標準槓桿。單一模型的角點預測有初始化雜訊
+    （FLOOR 校準量到分類器 seed 的 std 是 0.0008），平均可以壓掉一部分。
+    ⚠️ 成本是線性增加的：N 個 seed 就要訓練 N 次。
+    """
+
+    def __init__(self, members):
+        self.members = list(members)
+
+    def refine(self, gray, quads, modality, cv2, passes=1):
+        if not quads:
+            return quads
+        import numpy as _np
+
+        for _ in range(max(1, passes)):
+            outs = [m._refine_once(gray, quads, modality, cv2) for m in self.members]
+            outs = [o for o in outs if o is not None and len(o) == len(quads)]
+            if not outs:
+                return quads
+            quads = [
+                [
+                    (
+                        float(_np.mean([o[k][c][0] for o in outs])),
+                        float(_np.mean([o[k][c][1] for o in outs])),
+                    )
+                    for c in range(4)
+                ]
+                for k in range(len(quads))
+            ]
+        return quads
+
+
 class CornerRefiner:
     """每個模態一個小 CNN，輸入 48×48 crop、輸出 8 個正規化位移。"""
 
@@ -353,8 +387,17 @@ class CornerRefiner:
                 out.append(m(xt[k : k + 512].to(self.device)).cpu().numpy())
         return np.concatenate(out).astype(np.float32)
 
-    def refine(self, gray, quads, modality, cv2):
-        """把一張圖的 proposal 全部精修。無法取樣的框原樣保留。"""
+    def refine(self, gray, quads, modality, cv2, passes=1):
+        """把一張圖的 proposal 全部精修。無法取樣的框原樣保留。
+
+        `passes > 1` 時把輸出再餵回去。第二輪看到的 crop 已經對齊得比較好，
+        理論上可以再收斂一點——但也可能把第一輪的偏差放大，所以要量。
+        """
+        for _ in range(max(1, passes)):
+            quads = self._refine_once(gray, quads, modality, cv2)
+        return quads
+
+    def _refine_once(self, gray, quads, modality, cv2):
         if not quads or self.models.get(modality) is None:
             return quads
         patches, norms, keep = [], [], []

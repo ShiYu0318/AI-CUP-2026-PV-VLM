@@ -32,7 +32,7 @@ from .pipeline import (
     segment_grid,
     segment_tuned,
 )
-from .refine import CornerRefiner, build_dataset
+from .refine import CornerRefiner, EnsembleRefiner, build_dataset
 from .train_classifier import (
     collect,
     fit_threshold_end_to_end,
@@ -419,9 +419,70 @@ def _refine_irnb_clf_L3(root, train_indices, seed=0):
     )
 
 
+def _refine_with(root, train_indices, seed, refiner, passes=1):
+    """共用組裝：給定 refiner，訓分類器（在精修後的框上）與模板庫。"""
+    seg = _fit_segmenter_choice(root, train_indices)
+    clf = ModuleClassifier(random_state=seed)
+    th = {}
+    for m in ("EO", "IR"):
+        X, y = collect(root, train_indices, m, seg[m], refiner=refiner)
+        clf.fit(X, y, m)
+        th[m], _ = fit_threshold_for_f1(clf, X, y, m)
+    return Pipeline(
+        segment=segment_refined(seg, refiner, passes=passes),
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    ), seg
+
+
+def _refine_iter_clf_L3(root, train_indices, seed=0):
+    """`refine_clf_L3` ＋ 精修**跑兩輪**（同一個模型，輸出餵回輸入）。"""
+    seg = _fit_segmenter_choice(root, train_indices)
+    ref = _fit_refiner(root, train_indices, seg, seed=seed)
+    clf = ModuleClassifier(random_state=seed)
+    th = {}
+    for m in ("EO", "IR"):
+        X, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        clf.fit(X, y, m)
+        th[m], _ = fit_threshold_for_f1(clf, X, y, m)
+    return Pipeline(
+        segment=segment_refined(seg, ref, passes=2),
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
+def _refine_ens_clf_L3(root, train_indices, seed=0):
+    """`refine_clf_L3` ＋ **3 個 seed 的精修模型取平均**。"""
+    seg = _fit_segmenter_choice(root, train_indices)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    clf = ModuleClassifier(random_state=seed)
+    th = {}
+    for m in ("EO", "IR"):
+        X, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        clf.fit(X, y, m)
+        th[m], _ = fit_threshold_for_f1(clf, X, y, m)
+    return Pipeline(
+        segment=segment_refined(seg, ref),
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
+    "refine_ens_clf_L3": _refine_ens_clf_L3,
+    "refine_iter_clf_L3": _refine_iter_clf_L3,
     "refine_irnb_clf_L3": _refine_irnb_clf_L3,
     "refine_e2e_clf_L3": _refine_e2e_clf_L3,
     "refine_clf_L3": _refine_clf_L3,
