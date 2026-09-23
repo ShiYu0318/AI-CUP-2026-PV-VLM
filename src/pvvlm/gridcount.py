@@ -157,20 +157,31 @@ class GridCounter:
         self.models[modality] = m
         return self
 
-    def predict(self, X, S, modality):
+    def predict(self, X, S, modality, with_conf=False):
+        """回傳 (N, 2) 的 (nx, ny)；`with_conf=True` 時另外回傳 (N,) 的信心。
+
+        信心取 nx 與 ny 兩個 softmax 最大機率的**較小值**——
+        兩個都要對，格子才會對，所以瓶頸是比較沒把握的那一軸。
+        """
         import torch
 
         m = self.models.get(modality)
         if m is None or len(X) == 0:
-            return np.ones((len(X), 2), np.int64)
-        out = []
+            n = np.ones((len(X), 2), np.int64)
+            return (n, np.zeros(len(X), np.float32)) if with_conf else n
+        outs, confs = [], []
         with torch.no_grad():
             xt = torch.from_numpy(X).unsqueeze(1)
             st = torch.from_numpy(S)
             for k in range(0, len(xt), 256):
                 o = m(xt[k : k + 256].to(self.device), st[k : k + 256].to(self.device))
-                out.append(o.argmax(dim=2).cpu().numpy())
-        return np.concatenate(out).astype(np.int64) + 1
+                outs.append(o.argmax(dim=2).cpu().numpy())
+                p = torch.softmax(o, dim=2).max(dim=2).values
+                confs.append(p.min(dim=1).values.cpu().numpy())
+        nxny = np.concatenate(outs).astype(np.int64) + 1
+        if not with_conf:
+            return nxny
+        return nxny, np.concatenate(confs).astype(np.float32)
 
 
 def build_grid_dataset(root, indices, modality, seg_params, min_area=100):

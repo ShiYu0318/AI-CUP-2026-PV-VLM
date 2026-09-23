@@ -121,10 +121,15 @@ class Timer:
 def _cmd_rank(rows):
     scored = []
     for r in rows:
+        # 撤回那一列不是實驗（minutes=0），放進排行會變成 inf
+        if r.get("stage") == RETRACTION_STAGE:
+            continue
         try:
             d = float(r["delta"])
             m = float(r["minutes"])
         except (ValueError, KeyError):
+            continue
+        if m <= 0:
             continue
         scored.append((d / m * 60 if m > 0 else float("inf"), d, m, r["name"], r["passed"]))
     scored.sort(reverse=True)
