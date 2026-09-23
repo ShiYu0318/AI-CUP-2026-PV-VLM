@@ -112,7 +112,7 @@ def predict_eo_cracks(root, indices, seg_eo, clf, threshold, use_neighbours=Fals
 
 def fit_threshold_end_to_end(root, indices, modality, seg_params, clf,
                              grid=None, sample=200, seed=42, use_neighbours=False,
-                             cross=None, refiner=None):
+                             cross=None, refiner=None, segment_fn=None, crop_fn=None):
     """挑讓**端到端 macro F1_TIoU** 最大的機率門檻，而不是 crop 層級 F1。
 
     為什麼兩者不同
@@ -140,7 +140,7 @@ def fit_threshold_end_to_end(root, indices, modality, seg_params, clf,
     gt = {}
     for i in idx:
         p = image_path(root, i, modality)
-        quads = segment_with(seg_params, p)
+        quads = segment_fn(p, modality) if segment_fn else segment_with(seg_params, p)
         key = f"{modality}/image/{i}.jpg"
         gt[key] = [Prediction(x.label, x.points, None) for x in S[(i, modality)].shapes]
         if not quads:
@@ -153,7 +153,14 @@ def fit_threshold_end_to_end(root, indices, modality, seg_params, clf,
         X, keep = image_features(gray, quads, use_neighbours=use_neighbours,
                                  cross=None if cross is None else cross.get(i, 0))
         kq = [quads[k] for k in keep]
-        prob = clf.predict_proba(X, modality) if len(keep) else np.zeros(0, np.float32)
+        if len(keep) == 0:
+            prob = np.zeros(0, np.float32)
+        elif crop_fn is not None:
+            # ⚠️ 混合分類器吃兩份輸入，機率要走同一條混合路徑，
+            #    否則挑出來的門檻對應的是另一個模型
+            prob = crop_fn(gray, kq, X, modality)
+        else:
+            prob = clf.predict_proba(X, modality)
         cached.append((key, kq, prob))
 
     classes = ("solar_panel", an)

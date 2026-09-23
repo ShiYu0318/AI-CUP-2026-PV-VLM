@@ -782,8 +782,75 @@ def _count_ens_cnnclf_L3(root, train_indices, seed=0):
     )
 
 
+def _blend_prob_fn(blend):
+    """給 `fit_threshold_end_to_end` 用的混合機率函式（吃 gray + quads + 手工特徵）。"""
+    import cv2
+    import numpy as np
+
+    from .refine import make_sample
+
+    def _fn(gray, quads, X_feat, modality):
+        p = blend.gbdt.predict_proba(X_feat, modality).copy()
+        crops, ok = [], []
+        for j, q in enumerate(quads):
+            s = make_sample(gray, q, cv2)
+            if s is None:
+                continue
+            crops.append(s[0])
+            ok.append(j)
+        if crops:
+            pc = blend.cnn.predict_proba(np.stack(crops), modality)
+            w = blend.weight_for(modality)
+            for j, idx in enumerate(ok):
+                p[idx] = (1.0 - w) * p[idx] + w * pc[j]
+        return p
+
+    return _fn
+
+
+def _count_e2e_L3(root, train_indices, seed=0):
+    """現行 production ＋ 分類門檻改成**對齊端到端 macro F1**。
+
+    ⚠️ 這個想法在 `refine_e2e_clf_L3`（2026-09-23）是**失敗的**（−0.0009）。
+       重試的理由是**取捨變了**：那時還沒有 CNN 分類器與計數器。
+       現在 `solar_panel` 的分類已飽和（oracle 只多 +0.0004）、
+       而 `hotspot` 有 **+0.063** 是分類丟的——
+       多送幾個異常框扣掉的 `solar_panel` precision 分母是 55,810，
+       但換到的 `hotspot` 佔 macro 的 1/3。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = segment_counted(seg, counter, ref)
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], refiner=ref)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        th[m], _ = fit_threshold_end_to_end(
+            root, train_indices, m, seg[m], blend,
+            segment_fn=seg_fn, crop_fn=_blend_prob_fn(blend),
+        )
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
+    "count_e2e_L3": _count_e2e_L3,
     "count_ens_cnnclf_L3": _count_ens_cnnclf_L3,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
     "refine_ens_cnn2_L3": _refine_ens_cnn2_L3,
