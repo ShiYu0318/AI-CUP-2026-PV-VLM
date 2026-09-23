@@ -254,7 +254,13 @@ class Pipeline:
         return eo, ir
 
 
-def classify_by_model(clf, thresholds, use_neighbours=False, cross_modalities=()):
+def classify_by_model(clf, thresholds, neighbour_modalities=(), cross_modalities=()):
+    """⚠️ 特徵旗標一律是**逐模態的集合**，不是全域布林。
+
+    2026-09-23 踩過：`use_cross` 做成全域布林，EO 的分類器用 18 維訓、
+    推論時被餵 20 維，sklearn 直接丟維度不合。`use_neighbours` 是同一個形狀，
+    所以一起改掉——同一種錯不該留第二個入口。
+    """
     """用 `ModuleClassifier` 的機率 + 分模態門檻決定 label。
 
     ⚠️ 提交格式**沒有 confidence 欄位**——每個送出的框都進 precision 分母。
@@ -273,7 +279,8 @@ def classify_by_model(clf, thresholds, use_neighbours=False, cross_modalities=()
         #    2026-09-23 踩過：EO 的分類器用 18 維訓、推論時被餵 20 維，
         #    sklearn 直接丟維度不合。旗標必須逐模態，不能是全域布林。
         X, keep = image_features(
-            gray, quads, use_neighbours=use_neighbours,
+            gray, quads,
+            use_neighbours=modality in neighbour_modalities,
             cross=cross if modality in cross_modalities else None,
         )
         labels = ["solar_panel"] * len(quads)

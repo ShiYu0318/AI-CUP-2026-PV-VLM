@@ -210,7 +210,7 @@ def _xseg_nb_clf_L3(root, train_indices, seed=0):
                               random_state=seed)
     return Pipeline(
         segment=segment_fitted(seg),
-        classify=classify_by_model(clf, th, use_neighbours=True),
+        classify=classify_by_model(clf, th, neighbour_modalities=("EO", "IR")),
         bank=medoid_bank(root, indices=train_indices),
         use_cross_modal=True,
         cross_modal_segment=True,
@@ -394,9 +394,35 @@ def _refine_e2e_clf_L3(root, train_indices, seed=0):
     )
 
 
+def _refine_irnb_clf_L3(root, train_indices, seed=0):
+    """`refine_clf_L3` ＋ **只給 IR 加鄰居相對特徵**。
+
+    `xseg_nb_clf_L3` 對兩個模態一起加，拿到 +0.0005（雜訊，已撤回）。
+    但「比鄰居熱」是 hotspot 的**物理定義**，對 EO 的 crack
+    （外觀／紋理問題）沒有對應意義——給 EO 加只是多幾個雜訊維度。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    ref = _fit_refiner(root, train_indices, seg, seed=seed)
+    clf = ModuleClassifier(random_state=seed)
+    th = {}
+    for m in ("EO", "IR"):
+        nb = m == "IR"
+        X, y = collect(root, train_indices, m, seg[m], refiner=ref, use_neighbours=nb)
+        clf.fit(X, y, m)
+        th[m], _ = fit_threshold_for_f1(clf, X, y, m)
+    return Pipeline(
+        segment=segment_refined(seg, ref),
+        classify=classify_by_model(clf, th, neighbour_modalities=("IR",)),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
+    "refine_irnb_clf_L3": _refine_irnb_clf_L3,
     "refine_e2e_clf_L3": _refine_e2e_clf_L3,
     "refine_clf_L3": _refine_clf_L3,
     "refine_iou_clf_L3": _refine_iou_clf_L3,

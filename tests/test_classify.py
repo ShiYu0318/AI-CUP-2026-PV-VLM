@@ -132,3 +132,27 @@ def test_classify_by_model_only_adds_cross_for_listed_modalities(tmp_path):
     fn(path, "IR", [SQ], cross=3)
     assert seen["EO"] == len(feature_names(False, False))
     assert seen["IR"] == len(feature_names(False, True))
+
+
+def test_neighbour_flag_is_also_per_modality(tmp_path):
+    """`use_neighbours` 與 `cross` 是同一個形狀的旗標，必須一樣逐模態。"""
+    import cv2
+    import numpy as np
+
+    from pvvlm.classify import feature_names
+    from pvvlm.pipeline import classify_by_model
+
+    path = tmp_path / "x.png"
+    cv2.imwrite(str(path), _gray())
+    seen = {}
+
+    class Spy:
+        def predict_proba(self, X, modality):
+            seen[modality] = X.shape[1]
+            return np.zeros(len(X), np.float32)
+
+    fn = classify_by_model(Spy(), {"EO": 0.5, "IR": 0.5}, neighbour_modalities=("IR",))
+    fn(path, "EO", [SQ, NEIGHBOUR])
+    fn(path, "IR", [SQ, NEIGHBOUR])
+    assert seen["EO"] == len(feature_names(False, False))
+    assert seen["IR"] == len(feature_names(True, False))
