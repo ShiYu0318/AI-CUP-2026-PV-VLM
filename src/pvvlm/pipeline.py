@@ -55,6 +55,30 @@ def segment_grid(params):
     return _seg
 
 
+def segment_counted(params, counter, refiner=None):
+    """**用 CNN 預測的 (nx, ny) 切格**，再（選用）套四角精修。
+
+    ⚠️ 這條路徑**不吃 `target_count`**（跨模態切分錨點）。
+       錨點存在的理由是「單片尺寸的分位數估計在只有一個連通區時會退化」，
+       而 CNN 計數器不依賴那個估計——兩者在設計上互斥，不是可以疊加的。
+    """
+    import cv2
+
+    from .gridcount import detect_panels_counted
+
+    def _seg(image_path, modality, target_count=None):
+        quads = detect_panels_counted(
+            image_path, counter, modality,
+            threshold=params[modality].get("threshold", 12),
+        )
+        if refiner is None or not quads:
+            return quads
+        gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+        return refiner.refine(gray, quads, modality, cv2)
+
+    return _seg
+
+
 def segment_refined(params, refiner, passes=1):
     """擬合的切分器 ＋ **學習式四角精修**。
 

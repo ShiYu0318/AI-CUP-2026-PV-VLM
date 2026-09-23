@@ -33,12 +33,14 @@ from .pipeline import (
     medoid_bank,
     classify_by_blend,
     classify_by_model,
+    segment_counted,
     segment_classic,
     segment_fitted,
     segment_refined,
     segment_grid,
     segment_tuned,
 )
+from .gridcount import GridCounter, build_grid_dataset
 from .refine import CornerRefiner, EnsembleRefiner, build_dataset
 from .train_classifier import (
     collect,
@@ -734,8 +736,55 @@ def _refine_ens_cnnens_L3(root, train_indices, seed=0):
     )
 
 
+def _fit_counter(root, train_indices, seg, seed=0):
+    gc = GridCounter(seed=seed)
+    for m in ("EO", "IR"):
+        X, S, Y = build_grid_dataset(root, train_indices, m, seg[m])
+        gc.fit(X, S, Y, m)
+    return gc
+
+
+def _count_ens_cnnclf_L3(root, train_indices, seed=0):
+    """把「切成幾片」從啟發式換成 **CNN 計數器**，其餘與現行 production 相同。
+
+    上界診斷：切分還有 **+0.160**、分類只剩 +0.023（RESULTS.md §9.1），
+    而歷次診斷一路指出切分的主要誤差就是「切成幾片」。
+
+    ⚠️ 這條路徑**不含跨模態切分錨點**——錨點存在的理由是
+       「單片尺寸的分位數估計會退化」，CNN 計數器不依賴那個估計，
+       兩者在設計上互斥。所以這個變體是「換掉一段」而不是「加一段」。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = segment_counted(seg, counter, ref)
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], refiner=ref)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        n = min(len(Xf), len(Xc))
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
+    "count_ens_cnnclf_L3": _count_ens_cnnclf_L3,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
     "refine_ens_cnn2_L3": _refine_ens_cnn2_L3,
     "refine_ens_cnnens_L3": _refine_ens_cnnens_L3,
