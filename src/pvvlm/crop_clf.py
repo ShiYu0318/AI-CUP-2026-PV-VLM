@@ -155,3 +155,28 @@ class BlendedClassifier:
             return a
         w = self.weight_for(modality)
         return (1.0 - w) * a + w * b
+
+
+class EnsembleCropClassifier:
+    """多個 seed 的 `CropClassifier`，機率取平均。
+
+    精修側的同一招（`EnsembleRefiner`）在合併量測時貢獻了 +0.0022，
+    所以分類側值得試同一件事。
+
+    ⚠️ 這是**降雜訊**不是**加資訊**——它不會讓模型看到新的東西，
+       只是把初始化雜訊平均掉。所以預期增益的上限就是那個雜訊的量級
+       （FLOOR 校準量到分類器 seed 的 std 是 0.0008）。
+    """
+
+    def __init__(self, members):
+        self.members = list(members)
+
+    def fit(self, X, y, modality):
+        for m in self.members:
+            m.fit(X, y, modality)
+        return self
+
+    def predict_proba(self, X, modality):
+        ps = [m.predict_proba(X, modality) for m in self.members]
+        ps = [p for p in ps if len(p) == len(X)]
+        return np.mean(ps, axis=0).astype(np.float32) if ps else np.zeros(len(X), np.float32)

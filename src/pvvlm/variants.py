@@ -20,7 +20,12 @@ from .detect_classic import (
     fit_segmenter,
     fit_threshold,
 )
-from .crop_clf import BlendedClassifier, CropClassifier, build_crop_dataset
+from .crop_clf import (
+    BlendedClassifier,
+    CropClassifier,
+    EnsembleCropClassifier,
+    build_crop_dataset,
+)
 from .pipeline import (
     Pipeline,
     ReasonBank,
@@ -697,10 +702,43 @@ def _refine_ens_cnn2_L3(root, train_indices, seed=0):
     )
 
 
+def _refine_ens_cnnens_L3(root, train_indices, seed=0):
+    """現行 production ＋ **CNN 分類器也做 3 seed 集成**。
+
+    ⚠️ 這是降雜訊不是加資訊，所以預期增益的上限就是分類器 seed 的雜訊量級
+       （FLOOR 校準量到 std 0.0008 → 2σ 約 0.0016）。
+       做它的理由是成本低、而且它會**校準我們對「集成還能榨出多少」的預期**。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = EnsembleCropClassifier([CropClassifier(seed=seed * 10 + k) for k in range(3)])
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], refiner=ref)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        n = min(len(Xf), len(Xc))
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+    return Pipeline(
+        segment=segment_refined(seg, ref),
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
     "refine_ens_cnn2_L3": _refine_ens_cnn2_L3,
+    "refine_ens_cnnens_L3": _refine_ens_cnnens_L3,
     "refine_ens_cnnw_L3": _refine_ens_cnnw_L3,
     "refine_cnnw_clf_L3": _refine_cnnw_clf_L3,
     "refine_ens_cnnclf_L3": _refine_ens_cnnclf_L3,
