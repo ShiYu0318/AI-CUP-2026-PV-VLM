@@ -113,3 +113,34 @@ def test_f1_helper():
 def test_protocol_family_labels_are_unique():
     labels = [p.label for p in PROTOCOL_FAMILY]
     assert len(set(labels)) == len(labels)
+
+
+def test_parse_key_extracts_modality_and_stem():
+    import sys, os
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    from predict import parse_key
+
+    assert parse_key("test/EO/image/test_001.jpg") == ("EO", "test_001")
+    assert parse_key("test/IR/image/test_042.jpg") == ("IR", "test_042")
+    assert parse_key("test\\EO\\image\\test_003.jpg") == ("EO", "test_003")
+    assert parse_key("weird/path/foo.jpg")[0] is None
+
+
+def test_production_variant_falls_back_when_state_is_missing():
+    import sys, os
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    from predict import FALLBACK_VARIANT, production_variant
+
+    assert production_variant("/nonexistent/loop_state.json") == FALLBACK_VARIANT
+
+
+def test_production_variant_reads_the_gate_state(tmp_path):
+    """提交用的變體要跟著 gate 的 production 走，不是手寫的常數。"""
+    import json as _json
+    import sys, os
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    from predict import production_variant
+
+    p = tmp_path / "loop_state.json"
+    p.write_text(_json.dumps({"production": {"variant": "classic_floor"}}))
+    assert production_variant(str(p)) == "classic_floor"

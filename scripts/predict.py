@@ -28,6 +28,27 @@ from pvvlm.dataset import list_indices
 from pvvlm.pipeline import Pipeline
 from pvvlm.variants import VARIANTS
 
+#: 找不到 gate 的 state 時用的後備變體
+FALLBACK_VARIANT = "refine_clf_L3"
+STATE_PATH = os.path.join("cache", "loop_state.json")
+
+
+def production_variant(state_path=STATE_PATH):
+    """提交用哪個變體，由 **gate 認定的 production** 決定，不是手寫在這裡。
+
+    ⚠️ 2026-09-23 踩過：`predict.py` 的預設還停在 `classic_L3`，
+       而 production 早就換過四次。手動同步遲早會漏，而漏掉的代價是
+       「整場比賽用了一個兩天前的管線」——這種錯在提交當天不會有任何徵兆。
+    """
+    try:
+        with open(state_path, encoding="utf-8") as f:
+            v = json.load(f).get("production", {}).get("variant")
+        if v in VARIANTS:
+            return v
+    except (OSError, ValueError):
+        pass
+    return FALLBACK_VARIANT
+
 
 def load_test_keys(test_dir):
     """讀 test_images.csv，回傳提交檔的 key 清單（原字串，不可改）。"""
@@ -71,11 +92,17 @@ def main():
     ap.add_argument("--check", action="store_true", help="只檢查依賴，不跑推論")
     ap.add_argument("--test-dir", default="test_set")
     ap.add_argument("--train-root", default="train_set", help="模板庫從這裡建")
-    ap.add_argument("--variant", default="classic_L3", choices=sorted(VARIANTS))
+    ap.add_argument("--variant", default=None, choices=sorted(VARIANTS),
+                    help="預設 = gate 認定的 production（cache/loop_state.json）")
     ap.add_argument("--out", default="submission.json")
     args = ap.parse_args()
 
+    if args.variant is None:
+        args.variant = production_variant()
+
     if args.check:
+        print(f"  ✓ 提交會用的變體：{args.variant}"
+              f"（{'來自 gate state' if os.path.exists(STATE_PATH) else '後備值'}）")
         sys.exit(0 if check_env() else 1)
 
     keys = load_test_keys(args.test_dir)
@@ -118,8 +145,13 @@ def main():
     checker = os.path.join(args.test_dir, "make_submission.py")
     if os.path.exists(checker):
         print("\n官方格式檢查：")
-        subprocess.run([sys.executable, checker, "--check", os.path.abspath(args.out)],
-                       cwd=args.test_dir, check=False)
+        # ⚠️ 用絕對路徑。`cwd=args.test_dir` 之下傳相對路徑會被疊成兩層——
+        #    2026-09-23 第一次真的跑 predict.py 就踩到，而在那之前
+        #    這段程式碼「看起來沒問題」已經一整天了。
+        subprocess.run(
+            [sys.executable, os.path.abspath(checker), "--check", os.path.abspath(args.out)],
+            cwd=os.path.abspath(args.test_dir), check=False,
+        )
     else:
         print(f"\n⚠️ 找不到 {checker}，跳過官方格式檢查。送出前務必自己跑一次。")
 
