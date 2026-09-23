@@ -94,6 +94,11 @@ def append(
         )
 
 
+#: 決定被推翻時，**追加一列**而不是改寫原本那一列。
+#: 帳本要能回答「這個決定是什麼時候、因為什麼被翻轉的」，改寫會把那個資訊抹掉。
+RETRACTION_STAGE = "retraction"
+
+
 def read(path=DEFAULT_PATH):
     if not os.path.exists(path):
         return []
