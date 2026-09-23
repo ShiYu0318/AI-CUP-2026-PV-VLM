@@ -106,8 +106,33 @@ def decode(pred_quad, delta, norm):
     return [(float(x), float(y)) for x, y in out]
 
 
-def build_dataset(root, indices, modality, seg_params, cross_counts=None):
+def jitter_quad(quad, rng, shift=0.08, scale=0.08):
+    """對 proposal 做隨機平移＋縮放，當成訓練時的資料增強。
+
+    為什麼這個增強特別重要（RESULTS.md §7.3）
+    ------------------------------------------
+    失敗剖面顯示 **19.5% 的 GT 最佳 IoU 落在 0~0.5**——框到了但偏掉。
+    但訓練集裡的 proposal 大多已經很準（位移中位只有 0.0067），
+    所以模型幾乎沒看過「偏很多」的樣本。
+    隨機擾動把訓練分布往「需要大修正」那一側拉，正對應要修的失敗模式。
+    """
+    a = canonical_quad(quad)
+    c = a.mean(0)
+    w = max(a[:, 0].max() - a[:, 0].min(), 1.0)
+    h = max(a[:, 1].max() - a[:, 1].min(), 1.0)
+    s = 1.0 + rng.uniform(-scale, scale)
+    dx = rng.uniform(-shift, shift) * w
+    dy = rng.uniform(-shift, shift) * h
+    out = (a - c) * s + c + np.array([dx, dy], np.float32)
+    return [(float(x), float(y)) for x, y in out]
+
+
+def build_dataset(root, indices, modality, seg_params, cross_counts=None,
+                  jitter=0, seed=0):
     """把訓練折的 proposal 與對應 GT 做成 (X, Y)。
+
+    `jitter > 0` 時，每個 proposal 會額外產生 `jitter` 個被隨機擾動的版本，
+    目標仍然是同一個 GT——模型因此學得到「偏掉要怎麼拉回來」。
 
     ⚠️ 只吃訓練折的 index，跟其他擬合步驟一樣。
     """
@@ -118,6 +143,7 @@ def build_dataset(root, indices, modality, seg_params, cross_counts=None):
 
     idx = sorted(indices)
     S = load_split(root, idx, modality=modality)
+    rng = np.random.default_rng(seed)
     Xs, Ys = [], []
     for i in idx:
         p = image_path(root, i, modality)
@@ -139,12 +165,13 @@ def build_dataset(root, indices, modality, seg_params, cross_counts=None):
                     j, best = m, v
             if best < MIN_IOU:
                 continue
-            s = make_sample(gray, q, cv2)
-            if s is None:
-                continue
-            patch, norm = s
-            Xs.append(patch)
-            Ys.append(encode_target(q, gts[j], norm))
+            for variant in [q] + [jitter_quad(q, rng) for _ in range(jitter)]:
+                s = make_sample(gray, variant, cv2)
+                if s is None:
+                    continue
+                patch, norm = s
+                Xs.append(patch)
+                Ys.append(encode_target(variant, gts[j], norm))
     if not Xs:
         return np.zeros((0, CROP, CROP), np.float32), np.zeros((0, 8), np.float32)
     return np.stack(Xs), np.stack(Ys)
@@ -162,25 +189,27 @@ def pick_device(prefer="auto"):
     return "cpu"
 
 
-def build_model():
+def build_model(width=24):
     import torch.nn as nn
 
     def blk(i, o):
         return nn.Sequential(nn.Conv2d(i, o, 3, padding=1), nn.BatchNorm2d(o),
                              nn.ReLU(inplace=True), nn.MaxPool2d(2))
 
+    w1, w2, w3 = width, width * 2, width * 4
     return nn.Sequential(
-        blk(1, 24), blk(24, 48), blk(48, 96),
+        blk(1, w1), blk(w1, w2), blk(w2, w3),
         nn.AdaptiveAvgPool2d(1), nn.Flatten(),
-        nn.Linear(96, 64), nn.ReLU(inplace=True), nn.Linear(64, 8),
+        nn.Linear(w3, 64), nn.ReLU(inplace=True), nn.Linear(64, 8),
     )
 
 
 class CornerRefiner:
     """每個模態一個小 CNN，輸入 48×48 crop、輸出 8 個正規化位移。"""
 
-    def __init__(self, epochs=8, batch=256, lr=2e-3, device="auto", seed=0):
+    def __init__(self, epochs=8, batch=256, lr=2e-3, device="auto", seed=0, width=24):
         self.models = {}
+        self.width = width
         self.epochs = epochs
         self.batch = batch
         self.lr = lr
@@ -194,7 +223,7 @@ class CornerRefiner:
             self.models[modality] = None
             return self
         torch.manual_seed(self.seed)
-        m = build_model().to(self.device)
+        m = build_model(self.width).to(self.device)
         opt = torch.optim.AdamW(m.parameters(), lr=self.lr, weight_decay=1e-4)
         xt = torch.from_numpy(X).unsqueeze(1)
         yt = torch.from_numpy(Y)
