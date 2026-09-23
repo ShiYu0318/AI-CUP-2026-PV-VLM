@@ -1,0 +1,101 @@
+"""把分數拆成「切分的錯」與「分類的錯」，決定下一輪該投哪一邊。
+
+    .venv/bin/python scripts/ceiling.py --folds 2
+
+為什麼需要這支
+--------------
+2026-09-23 連續兩個分類器改動（鄰居特徵、跨模態影像特徵）都只換到 +0.0005 / +0.0015。
+那通常代表**這一段已經飽和**，但也可能代表「特徵不對」。
+分辨兩者的方法是量上界：**用目前的切分、但讓分類完美**。
+
+- 上界遠高於現況 → 分類還有空間，繼續換特徵／換模型
+- 上界接近現況   → 分類飽和，全部力氣轉去切分
+
+⚠️ 這支**用 GT 當分類答案**，所以它不是一個可提交的變體，
+   刻意寫成獨立腳本而不是進 `VARIANTS`，避免哪天被誤選成 production。
+"""
+from __future__ import annotations
+
+import argparse
+import statistics
+
+from pvvlm.dataset import MODALITY_ANOMALY, image_path, kfold_splits, list_indices, load_split
+from pvvlm.detect_classic import segment_with
+from pvvlm.geometry import iou
+from pvvlm.scoring import PROTOCOL_FAMILY, Prediction, evaluate
+from pvvlm.variants import _fit_segmenter_choice  # noqa: PLC2701
+
+
+def oracle_labels(quads, shapes, anomaly, thr=0.5):
+    ga = [s.points for s in shapes if s.label == anomaly]
+    return [
+        anomaly if max((iou(q, g) for g in ga), default=0.0) > thr else "solar_panel"
+        for q in quads
+    ]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--folds", type=int, default=2)
+    ap.add_argument("--variant-seg", default="fitted",
+                    help="fitted = 用 _fit_segmenter_choice 在訓練折上擬合的切分器")
+    args = ap.parse_args()
+
+    idx = list_indices(args.root)
+    S = load_split(args.root, idx)
+
+    rows = {k: [] for k in ("切分上界（框對就算對）", "oracle 分類 + 現行切分", "oracle 全部")}
+    percls = {}
+    for tr, va in kfold_splits(idx, k=args.folds):
+        seg = _fit_segmenter_choice(args.root, set(tr))
+        gt, pred_oracle_cls, pred_all_panel = {}, {}, {}
+        gt_all_panel = {}
+        for i in va:
+            for m in ("EO", "IR"):
+                key = f"{m}/image/{i}.jpg"
+                shapes = S[(i, m)].shapes
+                an = MODALITY_ANOMALY[m]
+                quads = segment_with(seg[m], image_path(args.root, i, m))
+                gt[key] = [Prediction(x.label, x.points, None) for x in shapes]
+                # 上界 1：把所有 GT 與所有預測都當成同一類，只量「框對不對」
+                gt_all_panel[key] = [Prediction("solar_panel", x.points) for x in shapes]
+                pred_all_panel[key] = [Prediction("solar_panel", q) for q in quads]
+                # 上界 2：框用現行切分，類別用 GT
+                labs = oracle_labels(quads, shapes, an)
+                pred_oracle_cls[key] = [Prediction(l, q) for l, q in zip(labs, quads)]
+
+        rows["切分上界（框對就算對）"].append(
+            statistics.fmean(
+                evaluate(gt_all_panel, pred_all_panel, p)["F1_TIoU"] for p in PROTOCOL_FAMILY
+            )
+        )
+        r = evaluate(gt, pred_oracle_cls, PROTOCOL_FAMILY[0])
+        for c, v in r["per_class"].items():
+            percls.setdefault(c, []).append(v)
+        rows["oracle 分類 + 現行切分"].append(
+            statistics.fmean(
+                evaluate(gt, pred_oracle_cls, p)["F1_TIoU"] for p in PROTOCOL_FAMILY
+            )
+        )
+        rows["oracle 全部"].append(
+            statistics.fmean(evaluate(gt, gt, p)["F1_TIoU"] for p in PROTOCOL_FAMILY)
+        )
+
+    print(f"上界拆解（{args.folds} 折、全 {len(idx)} 個 index、整族協定平均 F1_TIoU）\n")
+    for k, v in rows.items():
+        print(f"  {k:26s} {statistics.fmean(v):.4f} ±{statistics.pstdev(v):.4f}")
+    print("\noracle 分類 + 現行切分的逐類（協定 A）")
+    for c, vs in percls.items():
+        R = statistics.fmean(v["recall"] for v in vs if v["recall"] == v["recall"])
+        P = statistics.fmean(v["precision"] for v in vs if v["precision"] == v["precision"])
+        F = 2 * P * R / (P + R) if (P + R) else 0.0
+        print(f"  {c:12s} R={R:.4f} P={P:.4f} F={F:.4f}  n_gt={sum(v['n_gt'] for v in vs)}")
+    print(
+        "\n讀法：『oracle 分類 + 現行切分』減掉現行 production 的 F1_TIoU"
+        "\n      = 分類還剩多少空間；剩得少就把力氣轉去切分。"
+    )
+
+
+if __name__ == "__main__":
+    main()
