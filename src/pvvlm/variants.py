@@ -480,6 +480,34 @@ def _refine_ens_clf_L3(root, train_indices, seed=0):
     )
 
 
+def _fit_blend_weight(blend, X_feat, X_crop, y, modality,
+                      grid=(0.0, 0.25, 0.4, 0.5, 0.6, 0.75, 1.0)):
+    """在訓練折上挑 GBDT 與 CNN 的混合權重，回傳 (weight, threshold, F1)。
+
+    ⚠️ 這個常數值得擬合，而 `degenerate_ratio` 不值得（RESULTS.md §2.13）——
+       差別在**訓練折裡有多少樣本能決定它**。混合權重吃的是全部 ~17,000 個
+       模組樣本；`degenerate_ratio` 只在 20% 的影像上起作用，一折裡只有 ~10 張有資訊。
+    """
+    import numpy as np
+
+    if len(y) == 0 or len(np.unique(y)) < 2:
+        return 0.5, 0.5, 0.0
+    pa = blend.gbdt.predict_proba(X_feat, modality)
+    pb = blend.cnn.predict_proba(X_crop, modality)
+    best = (0.5, 0.5, -1.0)
+    for w in grid:
+        p = (1.0 - w) * pa + w * pb
+        for t in np.arange(0.05, 0.96, 0.05):
+            pred = p >= t
+            tp = int((pred & (y == 1)).sum())
+            fp = int((pred & (y == 0)).sum())
+            fn = int((~pred & (y == 1)).sum())
+            f = 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else 0.0
+            if f > best[2]:
+                best = (float(w), float(t), f)
+    return best
+
+
 def _blend_threshold(blend, X_feat, X_crop, y, modality, grid=None):
     """在訓練折上挑混合機率的門檻（與 `fit_threshold_for_f1` 同一個目標）。"""
     import numpy as np
@@ -570,9 +598,41 @@ def _refine_ens_cnnclf_L3(root, train_indices, seed=0):
     )
 
 
+def _refine_cnnw_clf_L3(root, train_indices, seed=0):
+    """`refine_cnnclf_L3` ＋ **混合權重也在訓練折上擬合**（原本寫死 0.5）。
+
+    ⚠️ 權重是**逐模態**的：EO 的 crack 是外觀／紋理問題、IR 的 hotspot 是
+       相對亮度問題，兩者對「空間排列」與「聚合統計」的依賴不一樣。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    ref = _fit_refiner(root, train_indices, seg, seed=seed)
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th, weights = {}, {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], refiner=ref)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        n = min(len(Xf), len(Xc))
+        w, t, _ = _fit_blend_weight(blend, Xf[:n], Xc[:n], y[:n], m)
+        weights[m] = w
+        th[m] = t
+    blend.weight = weights
+    return Pipeline(
+        segment=segment_refined(seg, ref),
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
+    "refine_cnnw_clf_L3": _refine_cnnw_clf_L3,
     "refine_ens_cnnclf_L3": _refine_ens_cnnclf_L3,
     "refine_cnnclf_L3": _refine_cnnclf_L3,
     "refine_ens_clf_L3": _refine_ens_clf_L3,

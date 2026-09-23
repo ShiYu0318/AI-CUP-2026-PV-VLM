@@ -335,8 +335,9 @@ def classify_by_blend(blend, thresholds, neighbour_modalities=(), cross_modaliti
             p = blend.gbdt.predict_proba(X, modality)
             pc = blend.cnn.predict_proba(np.stack(crops), modality)
             p = p.copy()
+            w = blend.weight_for(modality)
             for j, idx in enumerate(ok):
-                p[idx] = (1.0 - blend.weight) * p[idx] + blend.weight * pc[j]
+                p[idx] = (1.0 - w) * p[idx] + w * pc[j]
         t = thresholds.get(modality, 0.5)
         for j, k in enumerate(keep):
             if p[j] >= t:

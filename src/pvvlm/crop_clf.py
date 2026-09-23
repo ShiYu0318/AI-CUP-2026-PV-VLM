@@ -141,11 +141,17 @@ class BlendedClassifier:
     def __init__(self, gbdt, cnn, weight=0.5):
         self.gbdt = gbdt
         self.cnn = cnn
+        #: 可以是單一數字，也可以是 {modality: weight}（逐模態擬合時）
         self.weight = weight
+
+    def weight_for(self, modality):
+        w = self.weight
+        return float(w.get(modality, 0.5)) if isinstance(w, dict) else float(w)
 
     def predict_proba_pair(self, X_feat, X_crop, modality):
         a = self.gbdt.predict_proba(X_feat, modality)
         b = self.cnn.predict_proba(X_crop, modality)
         if len(a) != len(b):
             return a
-        return (1.0 - self.weight) * a + self.weight * b
+        w = self.weight_for(modality)
+        return (1.0 - w) * a + w * b
