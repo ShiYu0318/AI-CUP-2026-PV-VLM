@@ -333,6 +333,11 @@ def main():
             "reason": reason, "minutes": minutes,
             # 判定當時用的門檻與基準——`--recheck` 靠這兩個欄位重判
             "floor": args.floor, "delta": delta, "wins": wins,
+            # ⚠️ 判定當時的 production 是誰。沒有這個欄位就看不出
+            #    「這個變體是跟誰比的」——佇列順序會讓正交的改動門檻不同，
+            #    2026-09-23 的 refine_ens 就是排在 refine_cnnclf 後面而被拒，
+            #    對同一個 base 比其實是 +0.0027。
+            "vs": (st.get("production") or {}).get("variant"),
         })
         if passed:
             st["production"] = {

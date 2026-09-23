@@ -532,9 +532,48 @@ def _refine_cnnclf_L3(root, train_indices, seed=0):
     )
 
 
+def _refine_ens_cnnclf_L3(root, train_indices, seed=0):
+    """**多 seed 精修集成 ＋ crop CNN 分類器集成**——兩個正交的改動合起來。
+
+    為什麼要合（RESULTS.md §8.2）
+    -----------------------------
+    兩者在佇列裡是分開量的，而 `refine_ens` 排在 `refine_cnnclf` **後面**，
+    所以它被拿去跟已經更新的 production 比，得到 −0.0019 而被拒。
+    對同一個 base（`refine_clf_L3`）比則是 **+0.0027**。
+
+    ⚠️ **gate 的「跟 production 比」是對的**（它問的是「要不要加在現有系統上」），
+       但它會讓**佇列順序影響判定**：排在後面的正交改動門檻比較高。
+       分辨的方法就是把兩個合起來量——這也正是「集成要的是分歧」那條原則。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], refiner=ref)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        n = min(len(Xf), len(Xc))
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+    return Pipeline(
+        segment=segment_refined(seg, ref),
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
+    "refine_ens_cnnclf_L3": _refine_ens_cnnclf_L3,
     "refine_cnnclf_L3": _refine_cnnclf_L3,
     "refine_ens_clf_L3": _refine_ens_clf_L3,
     "refine_iter_clf_L3": _refine_iter_clf_L3,
