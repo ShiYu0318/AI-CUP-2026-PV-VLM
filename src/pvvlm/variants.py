@@ -254,11 +254,12 @@ def _xseg_e2e_clf_L3(root, train_indices, seed=0):
 
 
 def _fit_refiner(root, train_indices, seg, seed=0, epochs=8, jitter=0, width=24,
-                 giou_weight=0.0):
+                 giou_weight=0.0, anomaly_repeat=1):
     """在訓練折上訓練四角精修模型（每個模態一個）。"""
     ref = CornerRefiner(epochs=epochs, seed=seed, width=width, giou_weight=giou_weight)
     for m in ("EO", "IR"):
-        X, Y = build_dataset(root, train_indices, m, seg[m], jitter=jitter, seed=seed)
+        X, Y = build_dataset(root, train_indices, m, seg[m], jitter=jitter, seed=seed,
+                             anomaly_repeat=anomaly_repeat)
         ref.fit(X, Y, m)
     return ref
 
@@ -340,8 +341,32 @@ def _refine_iou_clf_L3(root, train_indices, seed=0):
     )
 
 
+def _refine_anom_clf_L3(root, train_indices, seed=0):
+    """`refine_clf_L3` ＋ **異常模組的 proposal 過採樣 8 倍**。
+
+    異常只佔 1.41% 的樣本，但在 macro 協定下佔分數的 2/3——
+    「異常模組的框準不準」對 macro 的影響是它樣本佔比的 47 倍（RESULTS.md §7.5）。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    ref = _fit_refiner(root, train_indices, seg, seed=seed, anomaly_repeat=8)
+    clf = ModuleClassifier(random_state=seed)
+    th = {}
+    for m in ("EO", "IR"):
+        X, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        clf.fit(X, y, m)
+        th[m], _ = fit_threshold_for_f1(clf, X, y, m)
+    return Pipeline(
+        segment=segment_refined(seg, ref),
+        classify=classify_by_model(clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=True,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
+    "refine_anom_clf_L3": _refine_anom_clf_L3,
     "refine_clf_L3": _refine_clf_L3,
     "refine_iou_clf_L3": _refine_iou_clf_L3,
     "refine_v2_clf_L3": _refine_v2_clf_L3,

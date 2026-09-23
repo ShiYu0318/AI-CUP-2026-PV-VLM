@@ -128,11 +128,24 @@ def jitter_quad(quad, rng, shift=0.08, scale=0.08):
 
 
 def build_dataset(root, indices, modality, seg_params, cross_counts=None,
-                  jitter=0, seed=0):
+                  jitter=0, seed=0, anomaly_repeat=1):
     """把訓練折的 proposal 與對應 GT 做成 (X, Y)。
 
     `jitter > 0` 時，每個 proposal 會額外產生 `jitter` 個被隨機擾動的版本，
     目標仍然是同一個 GT——模型因此學得到「偏掉要怎麼拉回來」。
+
+    `anomaly_repeat > 1` 時，配對到**異常** GT 的 proposal 會重複多次。
+
+    為什麼要過採樣異常（RESULTS.md §7.5）
+    -------------------------------------
+    異常模組只佔全部實例的 **1.41%**，所以精修模型的容量幾乎全給了正常面板。
+    但 macro 協定下兩個異常類佔分數的 **2/3**——
+    「異常模組的框畫得準不準」對 macro 的影響是它樣本佔比的 47 倍。
+
+    ⚠️ 這個假設是從 §7.3 的失敗**改寫**出來的。
+       當時的解讀是「擾動幫 panel、傷異常」，於是想「只擾動 panel」；
+       但擾動對所有樣本等比例放大、不改變類別平衡，那個解讀站不住。
+       改成「異常樣本太少」才是說得通的因果。
 
     ⚠️ 只吃訓練折的 index，跟其他擬合步驟一樣。
     """
@@ -141,8 +154,11 @@ def build_dataset(root, indices, modality, seg_params, cross_counts=None,
     from .dataset import image_path, load_split
     from .detect_classic import segment_with
 
+    from .dataset import MODALITY_ANOMALY
+
     idx = sorted(indices)
     S = load_split(root, idx, modality=modality)
+    anomaly = MODALITY_ANOMALY[modality]
     rng = np.random.default_rng(seed)
     Xs, Ys = [], []
     for i in idx:
@@ -153,7 +169,9 @@ def build_dataset(root, indices, modality, seg_params, cross_counts=None,
         quads = segment_with(pr, p)
         if not quads:
             continue
-        gts = [s.points for s in S[(i, modality)].shapes]
+        shapes = S[(i, modality)].shapes
+        gts = [s.points for s in shapes]
+        labels = [s.label for s in shapes]
         if not gts:
             continue
         gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
@@ -165,7 +183,9 @@ def build_dataset(root, indices, modality, seg_params, cross_counts=None,
                     j, best = m, v
             if best < MIN_IOU:
                 continue
-            for variant in [q] + [jitter_quad(q, rng) for _ in range(jitter)]:
+            reps = anomaly_repeat if labels[j] == anomaly else 1
+            variants = [q] * reps + [jitter_quad(q, rng) for _ in range(jitter)]
+            for variant in variants:
                 s = make_sample(gray, variant, cv2)
                 if s is None:
                     continue
