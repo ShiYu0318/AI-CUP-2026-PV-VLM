@@ -267,3 +267,77 @@ def oof_crack_locators(root, indices, seg, seg_fn, clf_cls, n_inner=2, seed=0):
                       for v in clf.predict_proba(Xi, "EO")]
             out[i] = crack_locator(kq, labels)
     return out
+
+
+def collect_aligned(root, indices, modality, seg_params, use_neighbours=False,
+                    cross=None, refiner=None, locators=None, segment_fn=None,
+                    relative=False):
+    """(X_feat, X_crop, y)，三者**逐列對齊**——與 `classify_by_blend` 同一套規則。
+
+    為什麼需要這個（RESULTS.md §14.4）
+    ----------------------------------
+    `collect()` 留下 `crop_features` 成功的框，
+    `build_crop_dataset()` 留下 `make_sample` 成功的框。**兩個不同的過濾器。**
+    呼叫端原本用 `[:n]` 逐列配對，那假設兩者留下同一組框、同一個順序。
+
+    ⚠️ 用古典切分時兩者確實完全重合（60 張、EO/IR 皆 0 筆差異），
+       但 production 走的是 **counted** 切分，在那條路徑上會分歧
+       （IR：n=20249 裡 146 筆標籤對不起來）。
+       而且位置配對一旦錯開一格，**之後全部跟著位移**——
+       98.6% 的框都是 `solar_panel`，所以錯開後標籤多半碰巧仍相同，
+       146 筆是**看得出來的**部分，不是損害的全部。
+
+    推論側（`classify_by_blend`）本來就是對的：先 `keep` 過濾，
+    再用 `ok` 追蹤 crop 缺席。這支把訓練側對齊到同一套規則。
+    """
+    import cv2
+
+    from .crop_clf import CROP, module_ref_level
+    from .refine import make_sample
+
+    idx = sorted(indices)
+    S = load_split(root, idx, modality=modality)
+    an = MODALITY_ANOMALY[modality]
+    Fs, Cs, ys = [], [], []
+    for i in idx:
+        p = image_path(root, i, modality)
+        quads = segment_fn(p, modality) if segment_fn else segment_with(seg_params, p)
+        if not quads:
+            continue
+        gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        if refiner is not None and segment_fn is None:
+            quads = refiner.refine(gray, quads, modality, cv2)
+        X, keep = image_features(
+            gray, quads, use_neighbours=use_neighbours,
+            cross=None if cross is None else cross.get(i, 0),
+            locator=None if locators is None else locators.get(i),
+            use_crossloc=locators is not None,
+        )
+        if len(keep) == 0:
+            continue
+        kq = [quads[k] for k in keep]
+        y = label_quads(kq, S[(i, modality)].shapes, an)
+        # ⚠️ `module_ref_level` 吃**整組** quad（與 `classify_by_blend` 一致），
+        #    不是 keep 過濾後的子集——換一組就換了一把正規化的尺。
+        ref = module_ref_level(gray, quads) if relative else None
+        crops, ok = [], []
+        for j, q in enumerate(kq):
+            smp = make_sample(gray, q, cv2, ref_level=ref)
+            if smp is None:
+                continue
+            crops.append(smp[0])
+            ok.append(j)
+        if not crops:
+            continue
+        C = np.stack(crops)
+        if C.ndim == 3:
+            C = C[:, None]
+        Fs.append(X[ok])
+        Cs.append(C)
+        ys.append(y[ok])
+    if not Fs:
+        ch = 2 if relative else 1
+        return (np.zeros((0, 0), np.float32),
+                np.zeros((0, ch, CROP, CROP), np.float32),
+                np.zeros(0, np.int64))
+    return np.vstack(Fs), np.concatenate(Cs), np.concatenate(ys)

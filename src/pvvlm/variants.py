@@ -44,6 +44,7 @@ from .pipeline import (
 from .gridcount import GridCounter, build_grid_dataset
 from .refine import CornerRefiner, EnsembleRefiner, build_dataset
 from .train_classifier import (
+    collect_aligned,
     collect,
     oof_crack_locators,
     predict_eo_crack_locators,
@@ -979,6 +980,13 @@ def _count_xloc_L3(root, train_indices, seed=0):
 
     ⚠️ 訓練時用的是**模型對 EO 的預測**，不是 GT——所以要兩階段：
        先訓 EO 分類器 → 用它預測每張訓練影像的裂痕位置 → 再訓 IR。
+
+    🔴 **已否決（−0.0222）且那個數字被兩個 bug 汙染**，不要拿它做任何推論：
+       1. locator 是**樣本內**預測（§13.2）
+       2. 手工特徵走 `segment_fn=seg_fn`（counted），crop 卻走 `refiner=ref`
+          （古典＋精修）——**兩邊看的是不同的框**（§13.4 的形狀，§14.4 的過濾器分歧）
+       保留它只為了保存帳本裡的紀錄。要用這條路走 `count_xloc_oof_L3`。
+       它現在會被 `_blend_threshold` 的對齊護欄擋下來而直接失敗——**那是對的**。
     """
     seg = _fit_segmenter_choice(root, train_indices)
     counter = _fit_counter(root, train_indices, seg, seed=seed)
@@ -1054,8 +1062,10 @@ def _count_match_L3(root, train_indices, seed=0):
         Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], segment_fn=seg_fn)
         gbdt.fit(Xf, y, m)
         cnn.fit(Xc, yc, m)
-        n = min(len(Xf), len(Xc))
-        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m, y_crop=yc[:n])
+        # ⚠️ 門檻必須在**逐列對齊**的配對上擬合（§14.4）。
+        #    兩個 collect 的過濾器在 counted 切分下會分歧，`[:n]` 是錯的。
+        Af, Ac, ay = collect_aligned(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        th[m] = _blend_threshold(blend, Af, Ac, ay, m)
     return Pipeline(
         segment=seg_fn,
         classify=classify_by_blend(blend, th),
@@ -1089,8 +1099,8 @@ def _count_xloc_oof_L3(root, train_indices, seed=0):
     Xc, yc = build_crop_dataset(root, train_indices, "EO", seg["EO"], segment_fn=seg_fn)
     gbdt.fit(Xf, y, "EO")
     cnn.fit(Xc, yc, "EO")
-    n = min(len(Xf), len(Xc))
-    th["EO"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "EO", y_crop=yc[:n])
+    Af, Ac, ay = collect_aligned(root, train_indices, "EO", seg["EO"], segment_fn=seg_fn)
+    th["EO"] = _blend_threshold(blend, Af, Ac, ay, "EO")
 
     # IR：locator 來自**折外**預測
     locs = oof_crack_locators(root, train_indices, seg, seg_fn, ModuleClassifier,
@@ -1100,8 +1110,9 @@ def _count_xloc_oof_L3(root, train_indices, seed=0):
     Xc, yc = build_crop_dataset(root, train_indices, "IR", seg["IR"], segment_fn=seg_fn)
     gbdt.fit(Xf, y, "IR")
     cnn.fit(Xc, yc, "IR")
-    n = min(len(Xf), len(Xc))
-    th["IR"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "IR", y_crop=yc[:n])
+    Af, Ac, ay = collect_aligned(root, train_indices, "IR", seg["IR"],
+                                 segment_fn=seg_fn, locators=locs)
+    th["IR"] = _blend_threshold(blend, Af, Ac, ay, "IR")
 
     return Pipeline(
         segment=seg_fn,

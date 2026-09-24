@@ -189,3 +189,41 @@ def test_crossloc_distance_is_small_next_to_a_crack():
     X, _ = image_features(_gray(), [SQ, NEIGHBOUR], use_crossloc=True, locator=loc)
     # 第一個框就在裂痕位置上，第二個在另一端
     assert X[0, -2] < X[1, -2]
+
+
+def test_feature_and_crop_filters_disagree_on_tiny_quads():
+    """`crop_features` 與 `make_sample` **不是**同一個過濾器（RESULTS.md §14.4）。
+
+    這是 `collect_aligned` 存在的理由。訓練側原本用 `[:n]` 逐列配對兩份資料，
+    那假設兩個過濾器留下同一組框——在古典切分下碰巧成立，
+    在 counted 切分下不成立（計數器會切出古典切分不會產生的極小格）。
+    """
+    import cv2
+
+    from pvvlm.refine import make_sample
+
+    gray = np.random.RandomState(0).randint(40, 200, (60, 60)).astype(np.uint8)
+    tiny = [(0, 0), (2, 0), (2, 2), (0, 2)]
+    assert crop_features(gray, tiny) is not None
+    assert make_sample(gray, tiny, cv2) is None
+
+
+def test_collect_aligned_returns_three_equal_length_arrays():
+    """對齊的三份輸出必須等長——門檻擬合的正確性完全建立在這上面。"""
+    import cv2
+
+    from pvvlm.classify import image_features
+    from pvvlm.refine import make_sample
+
+    gray = np.random.RandomState(1).randint(40, 200, (80, 120)).astype(np.uint8)
+    quads = [
+        [(5, 5), (25, 5), (25, 25), (5, 25)],
+        [(0, 0), (2, 0), (2, 2), (0, 2)],        # crop_features 過、make_sample 不過
+        [(40, 40), (70, 40), (70, 70), (40, 70)],
+    ]
+    X, keep = image_features(gray, quads)
+    kq = [quads[k] for k in keep]
+    ok = [j for j, q in enumerate(kq) if make_sample(gray, q, cv2) is not None]
+    # 這正是 `collect_aligned` 與 `classify_by_blend` 共用的那套對齊
+    assert len(X[ok]) == len(ok)
+    assert len(ok) < len(kq), "這個案例本來就該有框被 crop 側濾掉，否則測不到東西"
