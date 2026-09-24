@@ -51,6 +51,22 @@ def run_fold(root, S, train_idx, val_idx, variant, text_fn, seed=0):
     return gt, pred
 
 
+def _class_rpf(vs):
+    """逐類的 (R, P, F)，**與 `ceiling.py` 用同一套彙總**。
+
+    ⚠️ 先把各折的 recall / precision 各自平均，再由兩者合成 F——
+       不是把各折的 F 平均。兩邊必須一致，逐類上界相減才有意義。
+    """
+    # ⚠️ 某一類在所有折都沒有偵測時 precision 全是 NaN，過濾完會是空序列。
+    #    `ceiling.py` 沒踩到只是因為 oracle 標籤保證每一類都有偵測。
+    rs = [v["recall"] for v in vs if v["recall"] == v["recall"]]
+    ps = [v["precision"] for v in vs if v["precision"] == v["precision"]]
+    R = statistics.fmean(rs) if rs else 0.0
+    P = statistics.fmean(ps) if ps else 0.0
+    F = 2 * P * R / (P + R) if (P + R) else 0.0
+    return R, P, F
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="train_set")
@@ -80,6 +96,7 @@ def main():
         text_fn = bigram_f1 if args.text == "bigram" else char_f1
 
     per_proto = {p.name: [] for p in PROTOCOL_FAMILY}
+    per_class = {}
     per_total = {p.name: [] for p in PROTOCOL_FAMILY}
     text_vals = []
     with xlog.Timer() as timer:
@@ -94,6 +111,10 @@ def main():
                 per_total[p.name].append(r["F1"])
                 if p is PROTOCOL_FAMILY[0]:
                     text_vals.append(r["F1_TEXT"])
+                    # 逐類（協定 A）：上界診斷要拿它去比，才知道剩下的空間
+                    # 落在哪一類。⚠️ 只在協定 A 上收，與 ceiling.py 同一把尺。
+                    for c, v in r["per_class"].items():
+                        per_class.setdefault(c, []).append(v)
 
     fam_mean = statistics.fmean(statistics.fmean(v) for v in per_proto.values())
     fam_total = (
@@ -114,6 +135,12 @@ def main():
     if text_vals:
         print(f"{'F1_TEXT':26s} {statistics.fmean(text_vals):9.4f}")
         print(f"{'整族平均 F1（0.7/0.3）':26s} {fam_total:9.4f}")
+    if per_class:
+        print("\n逐類（協定 A）")
+        for c, vs in sorted(per_class.items()):
+            R, P, F = _class_rpf(vs)
+            print(f"  {c:14s} R={R:.4f} P={P:.4f} F={F:.4f}  "
+                  f"n_gt={sum(v['n_gt'] for v in vs)}")
     print(f"{'機器時間（分）':26s} {timer.minutes:9.1f}")
 
     result = {
@@ -127,6 +154,12 @@ def main():
         "f1_text": statistics.fmean(text_vals) if text_vals else None,
         "per_protocol": {k: statistics.fmean(v) for k, v in per_proto.items()},
         "per_protocol_std": {k: statistics.pstdev(v) for k, v in per_proto.items()},
+        # ⚠️ 逐類只在**協定 A** 上量，與 `ceiling.py` 的逐類輸出同一把尺，
+        #    兩邊才能相減得出「這一類的分類還剩多少空間」。
+        "per_class_protocol_a": {
+            c: dict(zip(("recall", "precision", "F"), _class_rpf(vs)))
+            for c, vs in per_class.items()
+        },
         "minutes": timer.minutes,
     }
     if args.json:

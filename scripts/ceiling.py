@@ -130,8 +130,11 @@ def main():
         print(f"  {k:26s} {statistics.fmean(v):.4f} ±{statistics.pstdev(v):.4f}")
     print("\noracle 分類 + 現行切分的逐類（協定 A）")
     for c, vs in percls.items():
-        R = statistics.fmean(v["recall"] for v in vs if v["recall"] == v["recall"])
-        P = statistics.fmean(v["precision"] for v in vs if v["precision"] == v["precision"])
+        # ⚠️ 某一類全折都沒有偵測時，過濾 NaN 之後會是空序列（見 evaluate._class_rpf）
+        rs = [v["recall"] for v in vs if v["recall"] == v["recall"]]
+        ps = [v["precision"] for v in vs if v["precision"] == v["precision"]]
+        R = statistics.fmean(rs) if rs else 0.0
+        P = statistics.fmean(ps) if ps else 0.0
         F = 2 * P * R / (P + R) if (P + R) else 0.0
         print(f"  {c:12s} R={R:.4f} P={P:.4f} F={F:.4f}  n_gt={sum(v['n_gt'] for v in vs)}")
     print(
