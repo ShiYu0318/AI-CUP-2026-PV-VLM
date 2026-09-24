@@ -25,7 +25,7 @@ import numpy as np
 from .refine import CROP, make_sample, pick_device
 
 
-def build_crop_model(width=24):
+def build_crop_model(width=24, in_ch=1):
     import torch.nn as nn
 
     def blk(i, o):
@@ -34,14 +34,39 @@ def build_crop_model(width=24):
 
     w1, w2, w3 = width, width * 2, width * 4
     return nn.Sequential(
-        blk(1, w1), blk(w1, w2), blk(w2, w3),
+        blk(in_ch, w1), blk(w1, w2), blk(w2, w3),
         nn.AdaptiveAvgPool2d(1), nn.Flatten(),
         nn.Linear(w3, 64), nn.ReLU(inplace=True), nn.Dropout(0.2), nn.Linear(64, 1),
     )
 
 
-def build_crop_dataset(root, indices, modality, seg_params, refiner=None):
-    """(crops, labels)。標籤與 `label_quads` 用同一條 IoU>0.5 規則。"""
+def module_ref_level(gray, quads):
+    """同一張圖所有模組的**中位亮度**，當作相對通道的參考值。
+
+    ⚠️ 用模組的中位而不是整張圖的中位：影像有大片黑背景，
+       整張圖的中位會被背景拉到接近 0。
+    """
+    import numpy as _np
+
+    from .geometry import bbox
+
+    vals = []
+    h, w = gray.shape
+    for q in quads:
+        x0, y0, x1, y1 = bbox(q)
+        x0 = max(0, int(x0)); y0 = max(0, int(y0))
+        x1 = min(w, int(x1)); y1 = min(h, int(y1))
+        if x1 - x0 >= 2 and y1 - y0 >= 2:
+            vals.append(float(_np.median(gray[y0:y1, x0:x1])))
+    return float(_np.median(vals)) if vals else 128.0
+
+
+def build_crop_dataset(root, indices, modality, seg_params, refiner=None,
+                       relative=False):
+    """(crops, labels)。標籤與 `label_quads` 用同一條 IoU>0.5 規則。
+
+    `relative=True` 時 crop 變成兩個通道：原始亮度 ＋ 除以同圖模組中位的相對亮度。
+    """
     import cv2
 
     from .classify import label_quads
@@ -61,21 +86,27 @@ def build_crop_dataset(root, indices, modality, seg_params, refiner=None):
         if refiner is not None:
             quads = refiner.refine(gray, quads, modality, cv2)
         y = label_quads(quads, S[(i, modality)].shapes, an)
+        ref = module_ref_level(gray, quads) if relative else None
         for q, lab in zip(quads, y):
-            s = make_sample(gray, q, cv2)
+            s = make_sample(gray, q, cv2, ref_level=ref)
             if s is None:
                 continue
             Xs.append(s[0])
             ys.append(int(lab))
     if not Xs:
-        return np.zeros((0, CROP, CROP), np.float32), np.zeros(0, np.int64)
-    return np.stack(Xs), np.asarray(ys, np.int64)
+        ch = 2 if relative else 1
+        return np.zeros((0, ch, CROP, CROP), np.float32), np.zeros(0, np.int64)
+    X = np.stack(Xs)
+    if X.ndim == 3:  # 單通道時補上通道軸，讓下游一致
+        X = X[:, None]
+    return X, np.asarray(ys, np.int64)
 
 
 class CropClassifier:
     """每個模態一個小 CNN，輸出「這片是異常」的機率。"""
 
-    def __init__(self, epochs=10, batch=256, lr=2e-3, device="auto", seed=0, width=24):
+    def __init__(self, epochs=10, batch=256, lr=2e-3, device="auto", seed=0, width=24,
+                 in_ch=1):
         self.models = {}
         self.epochs = epochs
         self.batch = batch
@@ -83,6 +114,7 @@ class CropClassifier:
         self.device = pick_device(device)
         self.seed = seed
         self.width = width
+        self.in_ch = in_ch
 
     def fit(self, X, y, modality):
         import torch
@@ -92,12 +124,12 @@ class CropClassifier:
             self.models[modality] = None
             return self
         torch.manual_seed(self.seed)
-        m = build_crop_model(self.width).to(self.device)
+        m = build_crop_model(self.width, self.in_ch).to(self.device)
         opt = torch.optim.AdamW(m.parameters(), lr=self.lr, weight_decay=1e-4)
         # ⚠️ 正樣本只佔 ~1.4%。不加權的話模型會全部猜負、損失還很低。
         pw = torch.tensor([(len(y) - pos) / pos], dtype=torch.float32, device=self.device)
         lossf = torch.nn.BCEWithLogitsLoss(pos_weight=pw)
-        xt = torch.from_numpy(X).unsqueeze(1)
+        xt = torch.from_numpy(X if X.ndim == 4 else X[:, None])
         yt = torch.from_numpy(y.astype(np.float32)).unsqueeze(1)
         n = len(xt)
         steps = max(1, self.epochs * ((n + self.batch - 1) // self.batch))
@@ -125,7 +157,7 @@ class CropClassifier:
             return np.zeros(len(X), np.float32)
         out = []
         with torch.no_grad():
-            xt = torch.from_numpy(X).unsqueeze(1)
+            xt = torch.from_numpy(X if X.ndim == 4 else X[:, None])
             for k in range(0, len(xt), 512):
                 out.append(torch.sigmoid(m(xt[k : k + 512].to(self.device))).cpu().numpy())
         return np.concatenate(out).reshape(-1).astype(np.float32)

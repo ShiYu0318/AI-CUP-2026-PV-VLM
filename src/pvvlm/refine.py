@@ -77,15 +77,29 @@ def crop_box(quad, shape):
     return cx0, cy0, cx1, cy1, w, h
 
 
-def make_sample(gray, quad, cv2):
-    """回傳 (crop 影像 CROPxCROP float32, 正規化資訊)。無效時回傳 None。"""
+def make_sample(gray, quad, cv2, ref_level=None):
+    """回傳 (crop 影像 CROPxCROP float32, 正規化資訊)。無效時回傳 None。
+
+    `ref_level` 給定時回傳**兩個通道**：原始亮度、以及除以 `ref_level` 的相對亮度。
+
+    為什麼需要相對通道（RESULTS.md §12.1）
+    --------------------------------------
+    熱點的物理定義是「**比周圍熱**」。手工特徵的 GBDT 有這個資訊
+    （`rel_p50` 等欄位除以同圖中位數），但 crop CNN 只看得到自己這一塊——
+    它無從判斷 180 這個亮度是熱點還是那張圖本來就亮。
+    """
     cx0, cy0, cx1, cy1, w, h = crop_box(quad, gray.shape)
     if cx1 - cx0 < 4 or cy1 - cy0 < 4:
         return None
     patch = gray[cy0:cy1, cx0:cx1]
     patch = cv2.resize(patch, (CROP, CROP), interpolation=cv2.INTER_AREA)
     patch = patch.astype(np.float32) / 255.0
-    return patch, (cx0, cy0, w, h)
+    if ref_level is None:
+        return patch, (cx0, cy0, w, h)
+    # ⚠️ 相對通道要夾住上下限：除以一個接近 0 的參考值會產生極端值，
+    #    而 BatchNorm 對極端值很敏感。
+    rel = np.clip(patch / max(float(ref_level) / 255.0, 1e-3), 0.0, 4.0) / 4.0
+    return np.stack([patch, rel]), (cx0, cy0, w, h)
 
 
 def encode_target(pred_quad, gt_quad, norm):

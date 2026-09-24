@@ -321,7 +321,8 @@ def classify_by_model(clf, thresholds, neighbour_modalities=(), cross_modalities
     return _clf
 
 
-def classify_by_blend(blend, thresholds, neighbour_modalities=(), cross_modalities=()):
+def classify_by_blend(blend, thresholds, neighbour_modalities=(), cross_modalities=(),
+                      relative_crop=False):
     """GBDT（手工特徵）＋ CNN（crop）的機率平均當分類器。
 
     ⚠️ 兩個成分吃不同的輸入，所以這裡要把同一批 quad 各算一次特徵。
@@ -330,6 +331,7 @@ def classify_by_blend(blend, thresholds, neighbour_modalities=(), cross_modaliti
     import cv2
 
     from .classify import image_features
+    from .crop_clf import module_ref_level
     from .dataset import MODALITY_ANOMALY
     from .refine import make_sample
 
@@ -346,8 +348,9 @@ def classify_by_blend(blend, thresholds, neighbour_modalities=(), cross_modaliti
         if len(keep) == 0:
             return labels
         crops, ok = [], []
+        ref = module_ref_level(gray, quads) if relative_crop else None
         for j, k in enumerate(keep):
-            s = make_sample(gray, quads[k], cv2)
+            s = make_sample(gray, quads[k], cv2, ref_level=ref)
             if s is None:
                 continue
             crops.append(s[0])

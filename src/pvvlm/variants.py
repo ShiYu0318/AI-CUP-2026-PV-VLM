@@ -782,18 +782,24 @@ def _count_ens_cnnclf_L3(root, train_indices, seed=0):
     )
 
 
-def _blend_prob_fn(blend):
-    """給 `fit_threshold_end_to_end` 用的混合機率函式（吃 gray + quads + 手工特徵）。"""
+def _blend_prob_fn(blend, relative=False):
+    """給 `fit_threshold_end_to_end` 用的混合機率函式（吃 gray + quads + 手工特徵）。
+
+    ⚠️ `relative` 必須與分類器訓練時一致——CNN 的輸入通道數不同，
+       不一致會直接丟維度不合（這類錯在本專案已經出現過一次，見 tests）。
+    """
     import cv2
     import numpy as np
 
+    from .crop_clf import module_ref_level
     from .refine import make_sample
 
     def _fn(gray, quads, X_feat, modality):
         p = blend.gbdt.predict_proba(X_feat, modality).copy()
         crops, ok = [], []
+        ref = module_ref_level(gray, quads) if relative else None
         for j, q in enumerate(quads):
-            s = make_sample(gray, q, cv2)
+            s = make_sample(gray, q, cv2, ref_level=ref)
             if s is None:
                 continue
             crops.append(s[0])
@@ -886,9 +892,66 @@ def _countrot_ens_cnnclf_L3(root, train_indices, seed=0):
     )
 
 
+def _count_rel_base(root, train_indices, seed=0, e2e=False):
+    """現行 production ＋ **crop CNN 多一個「相對亮度」通道**。
+
+    `hotspot` 有 **+0.063** 是分類丟掉的（RESULTS.md §10.1），而熱點的物理定義是
+    「**比周圍熱**」。手工特徵的 GBDT 有這個資訊（除以同圖中位數的那幾欄），
+    但 crop CNN 只看得到自己那一塊——它無從判斷 180 這個亮度是熱點、
+    還是那張圖本來就亮。
+
+    `e2e=True` 時門檻改用端到端 macro F1 擬合。
+    §10.3 的 `count_e2e_L3` 單獨送是 +0.0009（六把尺全正但低於 FLOOR），
+    當時就標記「與下一個 hotspot 改動合併時重測」。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = segment_counted(seg, counter, ref)
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed, in_ch=2)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], refiner=ref)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], refiner=ref,
+                                    relative=True)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        if e2e:
+            th[m], _ = fit_threshold_end_to_end(
+                root, train_indices, m, seg[m], blend,
+                segment_fn=seg_fn, crop_fn=_blend_prob_fn(blend, relative=True),
+            )
+        else:
+            n = min(len(Xf), len(Xc))
+            th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th, relative_crop=True),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
+def _count_relcnn_L3(root, train_indices, seed=0):
+    return _count_rel_base(root, train_indices, seed, e2e=False)
+
+
+def _count_relcnn_e2e_L3(root, train_indices, seed=0):
+    return _count_rel_base(root, train_indices, seed, e2e=True)
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "count_e2e_L3": _count_e2e_L3,
+    "count_relcnn_L3": _count_relcnn_L3,
+    "count_relcnn_e2e_L3": _count_relcnn_e2e_L3,
     "countrot_ens_cnnclf_L3": _countrot_ens_cnnclf_L3,
     "count_ens_cnnclf_L3": _count_ens_cnnclf_L3,
     "refine_anom_clf_L3": _refine_anom_clf_L3,
