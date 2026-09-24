@@ -195,3 +195,24 @@ def test_giou_punishes_a_concentrated_error_more_than_an_equal_spread_one():
     concentrated = torch.tensor([[0.0, 0.0, 1.5, 0.0, 1.0, 1.0, 0.0, 1.0]])
     assert abs(float((spread - a).abs().sum()) - float((concentrated - a).abs().sum())) < 1e-6
     assert float(_giou_loss(concentrated, a, torch)) > float(_giou_loss(spread, a, torch))
+
+
+def test_rows_of_splits_a_ragged_array_by_the_largest_gaps():
+    """參差的陣列（上排 4、下排 3）要分對列——等量切會切錯（RESULTS.md §14.12）。"""
+    from pvvlm.gridcount import rows_of
+
+    def box(cx, cy):
+        return [(cx - 5, cy - 5), (cx + 5, cy - 5), (cx + 5, cy + 5), (cx - 5, cy + 5)]
+
+    top = [box(10 + 20 * k, 10) for k in range(4)]
+    bottom = [box(10 + 20 * k, 60) for k in range(3)]
+    rows = rows_of(top + bottom, 2)
+    assert sorted(len(r) for r in rows) == [3, 4]
+
+
+def test_rows_of_is_identity_for_a_single_row():
+    from pvvlm.gridcount import rows_of
+
+    qs = [[(0, 0), (5, 0), (5, 5), (0, 5)], [(10, 0), (15, 0), (15, 5), (10, 5)]]
+    assert len(rows_of(qs, 1)) == 1
+    assert len(rows_of(qs, 1)[0]) == 2

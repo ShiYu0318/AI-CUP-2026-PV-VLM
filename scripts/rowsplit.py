@@ -26,26 +26,8 @@ import numpy as np
 from pvvlm.dataset import image_path, kfold_splits, list_indices, load_split
 from pvvlm.detect_classic import foreground_mask, split_uniform
 from pvvlm.geometry import bbox, centroid, iou
-from pvvlm.gridcount import component_crops, dominant_angle, grid_targets
+from pvvlm.gridcount import component_crops, dominant_angle, grid_targets, rows_of
 from pvvlm.variants import _fit_segmenter_choice  # noqa: PLC2701
-
-
-def rows_of(qs, ny):
-    """把 GT 框依質心 y 分成 ny 列，回傳每列的框（由上而下）。"""
-    cy = np.array([centroid(q)[1] for q in qs])
-    order = np.argsort(cy)
-    # ⚠️ 等量切分會在列數不等時切錯；用「相鄰間距最大的 ny-1 個斷點」分列
-    sc = cy[order]
-    if ny <= 1 or len(qs) <= 1:
-        return [[qs[i] for i in order]]
-    gaps = np.diff(sc)
-    cuts = np.sort(np.argsort(gaps)[::-1][: ny - 1])
-    groups, start = [], 0
-    for c in cuts:
-        groups.append([qs[i] for i in order[start : c + 1]])
-        start = c + 1
-    groups.append([qs[i] for i in order[start:]])
-    return groups
 
 
 def cells_per_row(sm, x, y, counts, min_fill=0.25):

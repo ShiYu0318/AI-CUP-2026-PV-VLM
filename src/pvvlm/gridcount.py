@@ -250,6 +250,30 @@ class GridCounter:
         return nxny, ang, np.concatenate(confs).astype(np.float32)
 
 
+def rows_of(quads, ny):
+    """把一個連通區裡的框依質心 y 分成 ny 列（由上而下）。
+
+    ⚠️ 用「相鄰間距最大的 ny−1 個斷點」分列，**不是**把排序後的框等量切開——
+       參差的陣列每列片數不同（上排 4、下排 3），等量切會把列切錯。
+       而參差正是這個函式存在的理由（RESULTS.md §14.12）。
+    """
+    from .geometry import centroid
+
+    if ny <= 1 or len(quads) <= 1:
+        return [list(quads)]
+    cy = np.array([centroid(q)[1] for q in quads])
+    order = np.argsort(cy)
+    sc = cy[order]
+    gaps = np.diff(sc)
+    cuts = np.sort(np.argsort(gaps)[::-1][: ny - 1])
+    groups, start = [], 0
+    for c in cuts:
+        groups.append([quads[i] for i in order[start : c + 1]])
+        start = c + 1
+    groups.append([quads[i] for i in order[start:]])
+    return groups
+
+
 def build_grid_dataset(root, indices, modality, seg_params, min_area=100,
                       min_angle=6.0):
     """(crops, 純量特徵, (nx,ny) 標籤)。
