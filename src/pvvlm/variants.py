@@ -44,6 +44,7 @@ from .gridcount import GridCounter, build_grid_dataset
 from .refine import CornerRefiner, EnsembleRefiner, build_dataset
 from .train_classifier import (
     collect,
+    predict_eo_crack_locators,
     fit_threshold_end_to_end,
     fit_threshold_for_f1,
     fit_two_pass,
@@ -947,9 +948,63 @@ def _count_relcnn_e2e_L3(root, train_indices, seed=0):
     return _count_rel_base(root, train_indices, seed, e2e=True)
 
 
+def _count_xloc_L3(root, train_indices, seed=0):
+    """現行 production ＋ **跨模態位置特徵**：IR 模組到最近 EO 裂痕的正規化距離。
+
+    GT 上的訊號（RESULTS.md §13.1）：
+
+        IR hotspot 模組的距離中位   0.021
+        IR 正常模組的距離中位       0.520
+        只用這個距離的 AUC          **0.968**
+
+    ⚠️ 訓練時用的是**模型對 EO 的預測**，不是 GT——所以要兩階段：
+       先訓 EO 分類器 → 用它預測每張訓練影像的裂痕位置 → 再訓 IR。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = segment_counted(seg, counter, ref)
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+
+    # 第一階段：EO
+    Xf, y = collect(root, train_indices, "EO", seg["EO"], segment_fn=seg_fn)
+    Xc, yc = build_crop_dataset(root, train_indices, "EO", seg["EO"], refiner=ref)
+    gbdt.fit(Xf, y, "EO")
+    cnn.fit(Xc, yc, "EO")
+    n = min(len(Xf), len(Xc))
+    th["EO"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "EO")
+
+    # 第二階段：用 EO 的**預測**算位置，再訓 IR
+    locs = predict_eo_crack_locators(root, train_indices, seg_fn, blend, th["EO"],
+                                     blend_prob=_blend_prob_fn(blend))
+    Xf, y = collect(root, train_indices, "IR", seg["IR"], segment_fn=seg_fn,
+                    locators=locs)
+    Xc, yc = build_crop_dataset(root, train_indices, "IR", seg["IR"], refiner=ref)
+    gbdt.fit(Xf, y, "IR")
+    cnn.fit(Xc, yc, "IR")
+    n = min(len(Xf), len(Xc))
+    th["IR"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "IR")
+
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th, crossloc_modalities=("IR",)),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "count_e2e_L3": _count_e2e_L3,
+    "count_xloc_L3": _count_xloc_L3,
     "count_relcnn_L3": _count_relcnn_L3,
     "count_relcnn_e2e_L3": _count_relcnn_e2e_L3,
     "countrot_ens_cnnclf_L3": _countrot_ens_cnnclf_L3,

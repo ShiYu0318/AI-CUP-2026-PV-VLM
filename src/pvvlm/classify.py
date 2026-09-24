@@ -55,12 +55,17 @@ FEATURE_NAMES = BASE_FEATURE_NAMES
 #: 實測 P(hotspot | EO 有 crack) = 0.829、P(hotspot | 無) = 0.272（docs/01 §3.6）。
 CROSS_FEATURE_NAMES = ("x_any", "x_count")
 
+#: 跨模態的**位置**特徵：到最近的「另一個模態的異常」的正規化距離。
+#: 實測（RESULTS.md §13.1）只用這個距離，IR hotspot 的 AUC = **0.968**。
+CROSSLOC_FEATURE_NAMES = ("xl_dist", "xl_near")
 
-def feature_names(use_neighbours=False, use_cross=False):
+
+def feature_names(use_neighbours=False, use_cross=False, use_crossloc=False):
     return (
         BASE_FEATURE_NAMES
         + (NEIGHBOUR_FEATURE_NAMES if use_neighbours else ())
         + (CROSS_FEATURE_NAMES if use_cross else ())
+        + (CROSSLOC_FEATURE_NAMES if use_crossloc else ())
     )
 
 
@@ -91,7 +96,7 @@ def crop_features(gray, quad):
     }
 
 
-def image_features(gray, quads, use_neighbours=False, cross=None):
+def image_features(gray, quads, use_neighbours=False, cross=None, locator=None):
     """一張圖所有模組的特徵矩陣，含「與同圖中位數的比值」。
 
     `use_neighbours=True` 會多出 5 個「與最近幾片模組相比」的欄位。
@@ -100,7 +105,7 @@ def image_features(gray, quads, use_neighbours=False, cross=None):
     ⚠️ `cross` 在訓練時必須來自**模型對另一個模態的預測**，不是 GT。
        用 GT 訓練、用預測推論會造成分布不一致，量出來的增益在測試集上不存在。
     """
-    names = feature_names(use_neighbours, cross is not None)
+    names = feature_names(use_neighbours, cross is not None, locator is not None)
     raw = [crop_features(gray, q) for q in quads]
     keep = [k for k, r in enumerate(raw) if r is not None]
     if not keep:
@@ -137,7 +142,13 @@ def image_features(gray, quads, use_neighbours=False, cross=None):
         if cross is not None:
             row += [1.0 if cross > 0 else 0.0, float(cross)]
         rows.append(row)
-    return np.asarray(rows, np.float32), keep
+    X = np.asarray(rows, np.float32)
+    if locator is not None:
+        from .crossloc import crossloc_features
+
+        xl = crossloc_features([quads[k] for k in keep], locator)
+        X = np.concatenate([X, xl], axis=1) if len(X) else X
+    return X, keep
 
 
 def _neighbour_medians(raw, keep):

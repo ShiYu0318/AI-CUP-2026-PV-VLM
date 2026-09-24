@@ -14,7 +14,7 @@ from .detect_classic import segment_with
 
 
 def collect(root, indices, modality, seg_params, limit=None, use_neighbours=False,
-            cross=None, refiner=None):
+            cross=None, refiner=None, locators=None, segment_fn=None):
     """蒐集逐模組樣本。`cross` 是 {index: 另一個模態的異常片數}。
 
     ⚠️ `refiner` 給定時，特徵一定要算在**精修後**的框上。
@@ -26,14 +26,15 @@ def collect(root, indices, modality, seg_params, limit=None, use_neighbours=Fals
     Xs, ys = [], []
     for i in idx:
         p = image_path(root, i, modality)
-        quads = segment_with(seg_params, p)
+        quads = segment_fn(p, modality) if segment_fn else segment_with(seg_params, p)
         if not quads:
             continue
         gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
-        if refiner is not None:
+        if refiner is not None and segment_fn is None:
             quads = refiner.refine(gray, quads, modality, cv2)
         X, keep = image_features(gray, quads, use_neighbours=use_neighbours,
-                                 cross=None if cross is None else cross.get(i, 0))
+                                 cross=None if cross is None else cross.get(i, 0),
+                                 locator=None if locators is None else locators.get(i))
         if len(keep) == 0:
             continue
         y = label_quads([quads[k] for k in keep], S[(i, modality)].shapes, an)
@@ -176,3 +177,32 @@ def fit_threshold_end_to_end(root, indices, modality, seg_params, clf,
         if r["F1_TIoU"] > bs:
             best, bs = float(t), r["F1_TIoU"]
     return best, bs
+
+
+
+def predict_eo_crack_locators(root, indices, seg_fn, clf, threshold, blend_prob=None):
+    """{index: 該張 EO 影像的「裂痕位置查詢器」}。
+
+    ⚠️ 用的是**模型對 EO 的預測**，不是 GT。用 GT 訓練、用預測推論，
+       特徵分布在訓練與測試之間不一致——量出來的增益在測試集上不存在。
+       這是本專案第三次套用同一條原則（另外兩次：跨模態根因規則、`fit_two_pass`）。
+    """
+    from .crossloc import crack_locator
+
+    out = {}
+    for i in sorted(indices):
+        p = image_path(root, i, "EO")
+        quads = seg_fn(p, "EO")
+        if not quads:
+            out[i] = None
+            continue
+        gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        X, keep = image_features(gray, quads)
+        if len(keep) == 0:
+            out[i] = None
+            continue
+        kq = [quads[k] for k in keep]
+        prob = blend_prob(gray, kq, X, "EO") if blend_prob else clf.predict_proba(X, "EO")
+        labels = ["crack" if pv >= threshold else "solar_panel" for pv in prob]
+        out[i] = crack_locator(kq, labels)
+    return out

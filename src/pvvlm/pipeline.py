@@ -234,8 +234,14 @@ class Pipeline:
         return self._finish(image_path, modality, self.segment(image_path, modality),
                             eo_has_crack, cross=0)
 
-    def _finish(self, image_path, modality, quads, eo_has_crack=None, cross=None):
-        labels = self.classify(image_path, modality, quads, cross=cross)
+    def _finish(self, image_path, modality, quads, eo_has_crack=None, cross=None,
+                locator=None):
+        try:
+            labels = self.classify(image_path, modality, quads, cross=cross,
+                                   locator=locator)
+        except TypeError:
+            # 舊簽章的 classify（不吃 locator）仍然可用
+            labels = self.classify(image_path, modality, quads, cross=cross)
         anomaly = MODALITY_ANOMALY[modality]
         out = []
         for q, lab in zip(quads, labels):
@@ -275,7 +281,13 @@ class Pipeline:
         eo = self._finish(eo_path, "EO", eo_quads, cross=0)
         n_crack = sum(1 for p in eo if p.label == "crack")
         has_crack = bool(n_crack) if self.use_cross_modal else None
-        ir = self._finish(ir_path, "IR", ir_quads, eo_has_crack=has_crack, cross=n_crack)
+        # ⚠️ locator 吃的是**本管線對 EO 的預測**，不是 GT——
+        #    用 GT 量出來的增益在測試集上不存在（與 §4.2 的跨模態規則同一條原則）。
+        from .crossloc import crack_locator
+
+        loc = crack_locator([p.points for p in eo], [p.label for p in eo])
+        ir = self._finish(ir_path, "IR", ir_quads, eo_has_crack=has_crack,
+                          cross=n_crack, locator=loc)
         return eo, ir
 
 
@@ -322,7 +334,7 @@ def classify_by_model(clf, thresholds, neighbour_modalities=(), cross_modalities
 
 
 def classify_by_blend(blend, thresholds, neighbour_modalities=(), cross_modalities=(),
-                      relative_crop=False):
+                      relative_crop=False, crossloc_modalities=()):
     """GBDT（手工特徵）＋ CNN（crop）的機率平均當分類器。
 
     ⚠️ 兩個成分吃不同的輸入，所以這裡要把同一批 quad 各算一次特徵。
@@ -335,7 +347,7 @@ def classify_by_blend(blend, thresholds, neighbour_modalities=(), cross_modaliti
     from .dataset import MODALITY_ANOMALY
     from .refine import make_sample
 
-    def _clf(image_path, modality, quads, cross=None):
+    def _clf(image_path, modality, quads, cross=None, locator=None):
         if not quads:
             return []
         gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
@@ -343,6 +355,7 @@ def classify_by_blend(blend, thresholds, neighbour_modalities=(), cross_modaliti
             gray, quads,
             use_neighbours=modality in neighbour_modalities,
             cross=cross if modality in cross_modalities else None,
+            locator=locator if modality in crossloc_modalities else None,
         )
         labels = ["solar_panel"] * len(quads)
         if len(keep) == 0:
