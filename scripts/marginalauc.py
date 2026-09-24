@@ -125,6 +125,22 @@ def main():
     P = np.concatenate(P).astype(np.float64)
     D = np.concatenate(D).astype(np.float64)
     Y = np.concatenate(Y).astype(np.float64)
+    np.savez("cache/marginalauc.npz", P=P, D=D, Y=Y)
+
+    # ⚠️ AUC 恰好等於 1.0000 要當成 bug 處理，不是當成好消息。
+    #    用兩件事查核：(a) 獨立的 Mann–Whitney 秩和公式，(b) 分數分布是否真的不重疊。
+    pos, neg = P[Y == 1], P[Y == 0]
+    from scipy.stats import rankdata  # noqa: PLC0415
+
+    r = rankdata(P)
+    u = r[Y == 1].sum() - len(pos) * (len(pos) + 1) / 2
+    print(f"查核 Mann–Whitney AUC = {u / (len(pos) * len(neg)):.6f}")
+    print(f"  正樣本機率  min={pos.min():.4f} p25={np.percentile(pos,25):.4f} "
+          f"中位={np.median(pos):.4f}")
+    print(f"  負樣本機率  中位={np.median(neg):.4f} p99={np.percentile(neg,99):.4f} "
+          f"max={neg.max():.4f}")
+    print(f"  負樣本 >= 正樣本最小值的個數：{(neg >= pos.min()).sum()} / {len(neg)}")
+    print(f"  完全相同的機率值有幾種：{len(np.unique(P))} 種 / {len(P)} 個樣本\n")
     print(f"\n驗證折模組 n={len(Y)}、hotspot {int(Y.sum())}"
           f"（{Y.mean():.2%}）\n", flush=True)
 

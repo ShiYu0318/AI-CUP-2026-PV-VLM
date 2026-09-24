@@ -518,10 +518,28 @@ def _fit_blend_weight(blend, X_feat, X_crop, y, modality,
     return best
 
 
-def _blend_threshold(blend, X_feat, X_crop, y, modality, grid=None):
-    """在訓練折上挑混合機率的門檻（與 `fit_threshold_for_f1` 同一個目標）。"""
+def _blend_threshold(blend, X_feat, X_crop, y, modality, grid=None, y_crop=None):
+    """在訓練折上挑混合機率的門檻（與 `fit_threshold_for_f1` 同一個目標）。
+
+    ⚠️ `X_feat` 與 `X_crop` 來自**兩個不同的過濾器**：
+       `collect()` 留下 `crop_features` 成功的框，
+       `build_crop_dataset()` 留下 `make_sample` 成功的框。
+       呼叫端用 `[:n]` 逐列配對，那假設兩個過濾器留下**同一組框、同一個順序**。
+
+       實測目前兩者完全重合（60 張影像、EO/IR 皆 0 筆差異），所以這是**潛伏**
+       而非實際的錯配。但它是位置配對，哪天任一個過濾器改了就會靜悄悄地
+       把 A 框的手工特徵配到 B 框的 crop 上——而門檻決定 recall。
+       → 傳 `y_crop` 讓它在分歧時**大聲失敗**，而不是默默給出錯的門檻。
+    """
     import numpy as np
 
+    if y_crop is not None and not np.array_equal(np.asarray(y), np.asarray(y_crop)):
+        raise ValueError(
+            f"{modality}: 手工特徵與 crop 的框對不起來"
+            f"（n={len(y)}，標籤不一致 {int((np.asarray(y) != np.asarray(y_crop)).sum())} 筆）。"
+            "`collect()` 與 `build_crop_dataset()` 的過濾器已經分歧，"
+            "不能再用 `[:n]` 逐列配對。"
+        )
     grid = grid if grid is not None else np.arange(0.05, 0.96, 0.05)
     if len(y) == 0 or len(np.unique(y)) < 2:
         return 0.5
@@ -560,7 +578,7 @@ def _refine_cnnclf_L3(root, train_indices, seed=0):
         gbdt.fit(Xf, y, m)
         cnn.fit(Xc, yc, m)
         n = min(len(Xf), len(Xc))
-        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m, y_crop=yc[:n])
     return Pipeline(
         segment=segment_refined(seg, ref),
         classify=classify_by_blend(blend, th),
@@ -598,7 +616,7 @@ def _refine_ens_cnnclf_L3(root, train_indices, seed=0):
         gbdt.fit(Xf, y, m)
         cnn.fit(Xc, yc, m)
         n = min(len(Xf), len(Xc))
-        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m, y_crop=yc[:n])
     return Pipeline(
         segment=segment_refined(seg, ref),
         classify=classify_by_blend(blend, th),
@@ -697,7 +715,7 @@ def _refine_ens_cnn2_L3(root, train_indices, seed=0):
         gbdt.fit(Xf, y, m)
         cnn.fit(Xc, yc, m)
         n = min(len(Xf), len(Xc))
-        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m, y_crop=yc[:n])
     return Pipeline(
         segment=segment_refined(seg, ref),
         classify=classify_by_blend(blend, th),
@@ -729,7 +747,7 @@ def _refine_ens_cnnens_L3(root, train_indices, seed=0):
         gbdt.fit(Xf, y, m)
         cnn.fit(Xc, yc, m)
         n = min(len(Xf), len(Xc))
-        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m, y_crop=yc[:n])
     return Pipeline(
         segment=segment_refined(seg, ref),
         classify=classify_by_blend(blend, th),
@@ -775,7 +793,7 @@ def _count_ens_cnnclf_L3(root, train_indices, seed=0):
         gbdt.fit(Xf, y, m)
         cnn.fit(Xc, yc, m)
         n = min(len(Xf), len(Xc))
-        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m, y_crop=yc[:n])
     return Pipeline(
         segment=seg_fn,
         classify=classify_by_blend(blend, th),
@@ -885,7 +903,7 @@ def _countrot_ens_cnnclf_L3(root, train_indices, seed=0):
         gbdt.fit(Xf, y, m)
         cnn.fit(Xc, yc, m)
         n = min(len(Xf), len(Xc))
-        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m, y_crop=yc[:n])
     return Pipeline(
         segment=seg_fn,
         classify=classify_by_blend(blend, th),
@@ -932,7 +950,7 @@ def _count_rel_base(root, train_indices, seed=0, e2e=False):
             )
         else:
             n = min(len(Xf), len(Xc))
-            th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+            th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m, y_crop=yc[:n])
     return Pipeline(
         segment=seg_fn,
         classify=classify_by_blend(blend, th, relative_crop=True),
@@ -981,7 +999,7 @@ def _count_xloc_L3(root, train_indices, seed=0):
     gbdt.fit(Xf, y, "EO")
     cnn.fit(Xc, yc, "EO")
     n = min(len(Xf), len(Xc))
-    th["EO"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "EO")
+    th["EO"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "EO", y_crop=yc[:n])
 
     # 第二階段：用 EO 的**預測**算位置，再訓 IR
     locs = predict_eo_crack_locators(root, train_indices, seg_fn, blend, th["EO"],
@@ -992,7 +1010,7 @@ def _count_xloc_L3(root, train_indices, seed=0):
     gbdt.fit(Xf, y, "IR")
     cnn.fit(Xc, yc, "IR")
     n = min(len(Xf), len(Xc))
-    th["IR"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "IR")
+    th["IR"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "IR", y_crop=yc[:n])
 
     return Pipeline(
         segment=seg_fn,
@@ -1037,7 +1055,7 @@ def _count_match_L3(root, train_indices, seed=0):
         gbdt.fit(Xf, y, m)
         cnn.fit(Xc, yc, m)
         n = min(len(Xf), len(Xc))
-        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m, y_crop=yc[:n])
     return Pipeline(
         segment=seg_fn,
         classify=classify_by_blend(blend, th),
@@ -1072,7 +1090,7 @@ def _count_xloc_oof_L3(root, train_indices, seed=0):
     gbdt.fit(Xf, y, "EO")
     cnn.fit(Xc, yc, "EO")
     n = min(len(Xf), len(Xc))
-    th["EO"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "EO")
+    th["EO"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "EO", y_crop=yc[:n])
 
     # IR：locator 來自**折外**預測
     locs = oof_crack_locators(root, train_indices, seg, seg_fn, ModuleClassifier,
@@ -1083,7 +1101,7 @@ def _count_xloc_oof_L3(root, train_indices, seed=0):
     gbdt.fit(Xf, y, "IR")
     cnn.fit(Xc, yc, "IR")
     n = min(len(Xf), len(Xc))
-    th["IR"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "IR")
+    th["IR"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "IR", y_crop=yc[:n])
 
     return Pipeline(
         segment=seg_fn,
