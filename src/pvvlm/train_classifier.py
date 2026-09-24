@@ -207,3 +207,63 @@ def predict_eo_crack_locators(root, indices, seg_fn, clf, threshold, blend_prob=
         labels = ["crack" if pv >= threshold else "solar_panel" for pv in prob]
         out[i] = crack_locator(kq, labels)
     return out
+
+
+
+def oof_crack_locators(root, indices, seg, seg_fn, clf_cls, n_inner=2, seed=0):
+    """用**折外預測**產生 EO 裂痕位置查詢器。
+
+    為什麼非這樣不可（RESULTS.md §13.2 / §14.1）
+    --------------------------------------------
+    第一版用「在同一折上訓練的 EO 分類器對同一折的預測」當 locator。
+    那是**樣本內**預測，實測乾淨得不真實：
+
+        樣本內 F1 0.9884（FP=1）   樣本外 F1 0.9455（FP=5）
+
+    IR 分類器因此學會信任一個「訓練時乾淨、測試時吵」的特徵，
+    端到端掉了 **0.0222**。
+
+    折外預測把訓練時的 locator 品質降到與推論時一致：
+    訓練折內再切成 `n_inner` 份，每一份的 locator 來自**不含它自己**的模型。
+
+    ⚠️ 推論時用的仍然是「在整個訓練折上訓練」的 EO 分類器（資料較多、較準）。
+       折外只用在**產生訓練 IR 用的特徵**——這是標準的 stacking 作法。
+    """
+    import random
+
+    from .crossloc import crack_locator
+
+    idx = sorted(indices)
+    rng = random.Random(seed)
+    shuffled = idx[:]
+    rng.shuffle(shuffled)
+    folds = [sorted(shuffled[k::n_inner]) for k in range(n_inner)]
+
+    out = {}
+    for k in range(n_inner):
+        inner_va = folds[k]
+        inner_tr = sorted(set(idx) - set(inner_va))
+        clf = clf_cls(random_state=seed)
+        X, y = collect(root, inner_tr, "EO", seg["EO"], segment_fn=seg_fn)
+        if len(np.unique(y)) < 2:
+            for i in inner_va:
+                out[i] = None
+            continue
+        clf.fit(X, y, "EO")
+        thr, _ = fit_threshold_for_f1(clf, X, y, "EO")
+        for i in inner_va:
+            p = image_path(root, i, "EO")
+            quads = seg_fn(p, "EO")
+            if not quads:
+                out[i] = None
+                continue
+            gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+            Xi, keep = image_features(gray, quads)
+            if len(keep) == 0:
+                out[i] = None
+                continue
+            kq = [quads[j] for j in keep]
+            labels = ["crack" if v >= thr else "solar_panel"
+                      for v in clf.predict_proba(Xi, "EO")]
+            out[i] = crack_locator(kq, labels)
+    return out

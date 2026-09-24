@@ -45,6 +45,7 @@ from .gridcount import GridCounter, build_grid_dataset
 from .refine import CornerRefiner, EnsembleRefiner, build_dataset
 from .train_classifier import (
     collect,
+    oof_crack_locators,
     predict_eo_crack_locators,
     fit_threshold_end_to_end,
     fit_threshold_for_f1,
@@ -1046,9 +1047,57 @@ def _count_match_L3(root, train_indices, seed=0):
     )
 
 
+def _count_xloc_oof_L3(root, train_indices, seed=0):
+    """`count_match_L3` ＋ 跨模態位置特徵，**locator 用折外預測產生**。
+
+    §13.2 的 `count_xloc_L3` 用樣本內預測，端到端 −0.0222。
+    訊號本身很強（GT 上 AUC 0.968），失敗的是**怎麼產生訓練時的特徵**。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = memoise_segment(segment_counted(seg, counter, ref))
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+
+    # EO：與 production 相同（在推論會產生的框上訓練）
+    Xf, y = collect(root, train_indices, "EO", seg["EO"], segment_fn=seg_fn)
+    Xc, yc = build_crop_dataset(root, train_indices, "EO", seg["EO"], segment_fn=seg_fn)
+    gbdt.fit(Xf, y, "EO")
+    cnn.fit(Xc, yc, "EO")
+    n = min(len(Xf), len(Xc))
+    th["EO"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "EO")
+
+    # IR：locator 來自**折外**預測
+    locs = oof_crack_locators(root, train_indices, seg, seg_fn, ModuleClassifier,
+                              n_inner=2, seed=seed)
+    Xf, y = collect(root, train_indices, "IR", seg["IR"], segment_fn=seg_fn,
+                    locators=locs)
+    Xc, yc = build_crop_dataset(root, train_indices, "IR", seg["IR"], segment_fn=seg_fn)
+    gbdt.fit(Xf, y, "IR")
+    cnn.fit(Xc, yc, "IR")
+    n = min(len(Xf), len(Xc))
+    th["IR"] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], "IR")
+
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th, crossloc_modalities=("IR",)),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "count_e2e_L3": _count_e2e_L3,
+    "count_xloc_oof_L3": _count_xloc_oof_L3,
     "count_match_L3": _count_match_L3,
     "count_xloc_L3": _count_xloc_L3,
     "count_relcnn_L3": _count_relcnn_L3,
