@@ -228,6 +228,13 @@ def main():
     ap.add_argument("--min-wins", type=int, default=DEFAULT_MIN_WINS)
     ap.add_argument("--no-commit", action="store_true")
     ap.add_argument("--status", action="store_true")
+    ap.add_argument("--adopt", default=None, metavar="VARIANT",
+                    help="明確採納一個**沒有通過 FLOOR** 的變體，必須同時給 --reason。"
+                         "⚠️ 這是後門，只能用在『修正正確性』的改動上——"
+                         "分數持平但管線更正確時，採納是對的；"
+                         "但『我覺得它應該有用』不是理由。每次使用都會留下紀錄。")
+    ap.add_argument("--reason", default=None,
+                    help="`--adopt` 的理由，會寫進 state 與實驗帳本")
     ap.add_argument("--pending", action="store_true",
                     help="列出「只在 macro 族或只在 micro 族通過」的候選。"
                          "⚠️ 官方用哪一族未知，gate 對兩族等權平均，"
@@ -258,6 +265,42 @@ def main():
         for h in st.get("history", [])[-10:]:
             print(f"  {h['date']}  {h['variant']:20s} {h['score']:.4f}  {'✓' if h['passed'] else '✗'}  {h['reason']}")
         print(f"\n可用變體：{', '.join(sorted(VARIANTS))}")
+        return
+
+    if args.adopt:
+        if not args.reason:
+            sys.exit("--adopt 必須同時給 --reason：沒有理由的採納就是在繞過 gate")
+        f = os.path.join("cache", f"eval_{args.adopt}.json")
+        if not os.path.exists(f):
+            sys.exit(f"找不到 {f}——要先量過才能採納")
+        with open(f, encoding="utf-8") as fh:
+            res = json.load(fh)
+        prod = st.get("production") or {}
+        delta = res["family_mean_total"] - prod.get("score", 0.0)
+        st["production"] = {
+            "variant": args.adopt,
+            "score": res["family_mean_total"],
+            "per_protocol": res["per_protocol"],
+            "data_key": data_key(args.folds, args.limit, args.text, args.root),
+            "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "manual": True,
+            "reason": args.reason,
+        }
+        st.setdefault("history", []).append({
+            "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "variant": args.adopt, "score": res["family_mean_total"],
+            "passed": True, "reason": f"⚠️ 手動採納（未過 FLOOR）：{args.reason}",
+            "minutes": res.get("minutes", 0.0), "floor": args.floor,
+            "delta": delta, "wins": None, "vs": prod.get("variant"), "manual": True,
+        })
+        save_state(st)
+        xlog.append(name=args.adopt, stage="manual_adopt",
+                    score=res["family_mean_total"], delta=delta,
+                    minutes=res.get("minutes", 0.0), passed=True,
+                    note=f"手動採納（未過 FLOOR）：{args.reason}")
+        print(f"已採納 {args.adopt}（{res['family_mean_total']:.4f}、{delta:+.4f}）")
+        print(f"理由：{args.reason}")
+        print("⚠️ 這筆在 state 與帳本裡都標了 manual，`--recheck` 不會動它。")
         return
 
     if args.pending:
