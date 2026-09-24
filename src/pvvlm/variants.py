@@ -33,6 +33,7 @@ from .pipeline import (
     medoid_bank,
     classify_by_blend,
     classify_by_model,
+    memoise_segment,
     segment_counted,
     segment_classic,
     segment_fitted,
@@ -761,7 +762,7 @@ def _count_ens_cnnclf_L3(root, train_indices, seed=0):
         _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
     ]
     ref = EnsembleRefiner(members)
-    seg_fn = segment_counted(seg, counter, ref)
+    seg_fn = memoise_segment(segment_counted(seg, counter, ref))
 
     gbdt = ModuleClassifier(random_state=seed)
     cnn = CropClassifier(seed=seed)
@@ -831,7 +832,7 @@ def _count_e2e_L3(root, train_indices, seed=0):
         _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
     ]
     ref = EnsembleRefiner(members)
-    seg_fn = segment_counted(seg, counter, ref)
+    seg_fn = memoise_segment(segment_counted(seg, counter, ref))
 
     gbdt = ModuleClassifier(random_state=seed)
     cnn = CropClassifier(seed=seed)
@@ -871,7 +872,7 @@ def _countrot_ens_cnnclf_L3(root, train_indices, seed=0):
         _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
     ]
     ref = EnsembleRefiner(members)
-    seg_fn = segment_counted(seg, counter, ref, use_angle=True)
+    seg_fn = memoise_segment(segment_counted(seg, counter, ref, use_angle=True))
 
     gbdt = ModuleClassifier(random_state=seed)
     cnn = CropClassifier(seed=seed)
@@ -911,7 +912,7 @@ def _count_rel_base(root, train_indices, seed=0, e2e=False):
         _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
     ]
     ref = EnsembleRefiner(members)
-    seg_fn = segment_counted(seg, counter, ref)
+    seg_fn = memoise_segment(segment_counted(seg, counter, ref))
 
     gbdt = ModuleClassifier(random_state=seed)
     cnn = CropClassifier(seed=seed, in_ch=2)
@@ -966,7 +967,7 @@ def _count_xloc_L3(root, train_indices, seed=0):
         _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
     ]
     ref = EnsembleRefiner(members)
-    seg_fn = segment_counted(seg, counter, ref)
+    seg_fn = memoise_segment(segment_counted(seg, counter, ref))
 
     gbdt = ModuleClassifier(random_state=seed)
     cnn = CropClassifier(seed=seed)
@@ -1001,9 +1002,54 @@ def _count_xloc_L3(root, train_indices, seed=0):
     )
 
 
+def _count_match_L3(root, train_indices, seed=0):
+    """現行 production，但**分類器在推論時真正會看到的框**上訓練。
+
+    🔴 現行 production 有一個訓練/推論不一致（RESULTS.md §13.4）：
+
+        推論：`segment_counted(...)`        CNN 計數器 ＋ 精修
+        訓練：`collect(..., seg[m], ...)`   **古典啟發式切分** ＋ 精修
+
+    分類器學的是啟發式切出來的框的統計，推論時看到的是計數器切出來的框。
+    這個不一致從 `count_ens_cnnclf_L3` 被採納（+0.0324）起就存在——
+    **它在帶著這個 bug 的情況下仍然贏了 0.0324**，因為增益來自框本身變好。
+
+    ⚠️ 這類 bug 不會讓程式爆掉，也不會讓分數變成 0——它只是靜靜地
+       讓分類器學錯分布。發現它的契機是為了加快取而去看「誰在呼叫切分」。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = memoise_segment(segment_counted(seg, counter, ref))
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        # ⚠️ 兩邊都走 `segment_fn=seg_fn`——與推論同一條路徑，而且共用快取
+        Xf, y = collect(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        n = min(len(Xf), len(Xc))
+        th[m] = _blend_threshold(blend, Xf[:n], Xc[:n], y[:n], m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "count_e2e_L3": _count_e2e_L3,
+    "count_match_L3": _count_match_L3,
     "count_xloc_L3": _count_xloc_L3,
     "count_relcnn_L3": _count_relcnn_L3,
     "count_relcnn_e2e_L3": _count_relcnn_e2e_L3,

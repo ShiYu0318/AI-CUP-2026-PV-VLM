@@ -62,7 +62,7 @@ def module_ref_level(gray, quads):
 
 
 def build_crop_dataset(root, indices, modality, seg_params, refiner=None,
-                       relative=False):
+                       relative=False, segment_fn=None):
     """(crops, labels)。標籤與 `label_quads` 用同一條 IoU>0.5 規則。
 
     `relative=True` 時 crop 變成兩個通道：原始亮度 ＋ 除以同圖模組中位的相對亮度。
@@ -79,11 +79,11 @@ def build_crop_dataset(root, indices, modality, seg_params, refiner=None,
     Xs, ys = [], []
     for i in idx:
         p = image_path(root, i, modality)
-        quads = segment_with(seg_params, p)
+        quads = segment_fn(p, modality) if segment_fn else segment_with(seg_params, p)
         if not quads:
             continue
         gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
-        if refiner is not None:
+        if refiner is not None and segment_fn is None:
             quads = refiner.refine(gray, quads, modality, cv2)
         y = label_quads(quads, S[(i, modality)].shapes, an)
         ref = module_ref_level(gray, quads) if relative else None

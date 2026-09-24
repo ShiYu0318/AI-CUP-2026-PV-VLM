@@ -55,6 +55,32 @@ def segment_grid(params):
     return _seg
 
 
+def memoise_segment(seg_fn):
+    """把切分結果依 (image_path, modality) 快取起來。
+
+    為什麼需要（RESULTS.md §13.3）
+    ------------------------------
+    一個變體在**同一折**裡會把訓練集重新切分好幾次：
+    GBDT 的 `collect` 一次、CNN 的 `build_crop_dataset` 一次、
+    EO locator 一次……而切分現在含 CNN 計數器 ＋ 3 seed 精修集成。
+    `count_xloc_L3` 因此跑了 **275 分鐘**，其中絕大部分是重複的切分。
+
+    ⚠️ 快取的鍵不含模型——**同一個 `seg_fn` 物件對應同一組模型**，
+       所以快取跟著 `seg_fn` 的生命週期走（每折一個新的），
+       不會跨折汙染。這一點很重要：跨折共用會變成洩漏。
+    """
+    cache = {}
+
+    def _seg(image_path, modality, target_count=None):
+        key = (str(image_path), modality, target_count)
+        if key not in cache:
+            cache[key] = seg_fn(image_path, modality, target_count)
+        return cache[key]
+
+    _seg.cache = cache
+    return _seg
+
+
 def segment_counted(params, counter, refiner=None, use_angle=False):
     """**用 CNN 預測的 (nx, ny) 切格**，再（選用）套四角精修。
 
