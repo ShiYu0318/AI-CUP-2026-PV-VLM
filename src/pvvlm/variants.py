@@ -1133,6 +1133,58 @@ def _count_rows_L3(root, train_indices, seed=0):
     )
 
 
+def _count_rows_rel_L3(root, train_indices, seed=0):
+    """EO 階層式切格 ＋ crop CNN 的「相對亮度」通道，兩個正交的次 FLOOR 改動合併。
+
+    為什麼合併這兩個（RESULTS.md §14.16、§8.4）
+    --------------------------------------------
+    §8.4 的先例：兩個正交的次 FLOOR 改動合併後 +0.0022、6/6 通過。
+    現在的兩個候選，**逐類增益不重疊**——這是最強的可加性論據：
+
+        count_rows_L3   crack +0.0032、solar_panel +0.0022、hotspot **+0.0000**
+        count_relcnn_L3 針對的正是 hotspot（相對亮度＝「比周圍熱」的物理定義）
+
+    ⚠️ 不把 `e2e` 門檻一起放進來：`count_relcnn_e2e_L3` 已經試過（+0.0010），
+       與 `count_relcnn_L3`（+0.0011）沒有疊加。三個一起放會讓歸因變不可能。
+
+    ⚠️ `_count_rel_base` 帶著 §14.4 的訓練/推論不一致
+       （`collect`／`build_crop_dataset` 走 `refiner=ref` 的古典路徑，
+       推論走 counted），所以 `count_relcnn_L3` 的 +0.0011 是在那個 bug 下量的。
+       這裡**兩邊都走 `segment_fn=seg_fn`**，門檻也用對齊的配對擬合。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    strip_eo = _fit_strip_counter(root, train_indices, seg, "EO", seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = memoise_segment(
+        segment_counted_rows(seg, counter, {"EO": strip_eo}, ref)
+    )
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed, in_ch=2)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m],
+                                    segment_fn=seg_fn, relative=True)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        Af, Ac, ay = collect_aligned(root, train_indices, m, seg[m],
+                                     segment_fn=seg_fn, relative=True)
+        th[m] = _blend_threshold(blend, Af, Ac, ay, m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th, relative_crop=True),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 def _count_1pass_L3(root, train_indices, seed=0):
     """`count_match_L3`，但每個模態只收集**一次**資料。
 
@@ -1225,6 +1277,7 @@ def _count_xloc_oof_L3(root, train_indices, seed=0):
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "count_e2e_L3": _count_e2e_L3,
+    "count_rows_rel_L3": _count_rows_rel_L3,
     "count_rows_L3": _count_rows_L3,
     "count_1pass_L3": _count_1pass_L3,
     "count_xloc_oof_L3": _count_xloc_oof_L3,
