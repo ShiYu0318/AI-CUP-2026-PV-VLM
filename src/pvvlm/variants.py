@@ -1075,6 +1075,47 @@ def _count_match_L3(root, train_indices, seed=0):
     )
 
 
+def _count_1pass_L3(root, train_indices, seed=0):
+    """`count_match_L3`，但每個模態只收集**一次**資料。
+
+    為什麼（RESULTS.md §14.5）
+    --------------------------
+    §14.4 的對齊修正讓每折的收集從 2 趟變成 4 趟，成本 33.5 → **78.7 分**。
+    但 `collect_aligned` 回傳的 (X_feat, X_crop, y) 本來就足以做完三件事：
+    訓 GBDT、訓 CNN、擬合門檻。合併成一趟會比**修正前**還快。
+
+    ⚠️ 這**不是**純粹的加速——它會改變兩個模型看到的資料：
+       原本 GBDT 吃 `crop_features` 過的全部框、CNN 吃 `make_sample` 過的全部框，
+       現在兩者都只吃**交集**（極小框被 crop 側濾掉，見 §14.4 的 2×2 案例）。
+       資料變少，分數可能變差 → **必須自己過一次 gate**，
+       不能當成 §14.4 正確性修正的一部分偷渡進去。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = memoise_segment(segment_counted(seg, counter, ref))
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, Xc, y = collect_aligned(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, y, m)
+        th[m] = _blend_threshold(blend, Xf, Xc, y, m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 def _count_xloc_oof_L3(root, train_indices, seed=0):
     """`count_match_L3` ＋ 跨模態位置特徵，**locator 用折外預測產生**。
 
@@ -1126,6 +1167,7 @@ def _count_xloc_oof_L3(root, train_indices, seed=0):
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "count_e2e_L3": _count_e2e_L3,
+    "count_1pass_L3": _count_1pass_L3,
     "count_xloc_oof_L3": _count_xloc_oof_L3,
     "count_match_L3": _count_match_L3,
     "count_xloc_L3": _count_xloc_L3,

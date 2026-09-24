@@ -234,7 +234,12 @@ def main():
                          "分數持平但管線更正確時，採納是對的；"
                          "但『我覺得它應該有用』不是理由。每次使用都會留下紀錄。")
     ap.add_argument("--reason", default=None,
-                    help="`--adopt` 的理由，會寫進 state 與實驗帳本")
+                    help="`--adopt` / `--rebaseline` 的理由，會寫進 state 與實驗帳本")
+    ap.add_argument("--rebaseline", default=None, metavar="JSON",
+                    help="**production 的程式碼改了**之後，用重量的結果更新基準，"
+                         "必須同時給 --reason。⚠️ 只能用在**同一個變體**的重量上——"
+                         "基準必須反映現行程式碼，否則下一個變體會被拿去跟一個"
+                         "已經不存在的版本比。這不是採納新變體（那是 --adopt）。")
     ap.add_argument("--pending", action="store_true",
                     help="列出「只在 macro 族或只在 micro 族通過」的候選。"
                          "⚠️ 官方用哪一族未知，gate 對兩族等權平均，"
@@ -301,6 +306,52 @@ def main():
         print(f"已採納 {args.adopt}（{res['family_mean_total']:.4f}、{delta:+.4f}）")
         print(f"理由：{args.reason}")
         print("⚠️ 這筆在 state 與帳本裡都標了 manual，`--recheck` 不會動它。")
+        return
+
+    if args.rebaseline:
+        if not args.reason:
+            sys.exit("--rebaseline 必須同時給 --reason：沒有理由地改基準就是在竄改對照組")
+        if not os.path.exists(args.rebaseline):
+            sys.exit(f"找不到 {args.rebaseline}")
+        with open(args.rebaseline, encoding="utf-8") as fh:
+            res = json.load(fh)
+        prod = st.get("production") or {}
+        if res["variant"] != prod.get("variant"):
+            sys.exit(
+                f"⚠️ 這份量測是 `{res['variant']}`，但現行 production 是 "
+                f"`{prod.get('variant')}`。`--rebaseline` 只能用在**同一個變體**"
+                "因程式碼修正而重量的情形；要換變體請用 `--adopt`。"
+            )
+        dk = data_key(args.folds, args.limit, args.text, args.root)
+        if prod.get("data_key") and prod["data_key"] != dk:
+            sys.exit(f"⚠️ 量測設定不同（舊 {prod['data_key']} / 新 {dk}），不能直接取代")
+        old = prod.get("score", 0.0)
+        delta = res["family_mean_total"] - old
+        st["production"] = {
+            **prod,
+            "score": res["family_mean_total"],
+            "per_protocol": res["per_protocol"],
+            "data_key": dk,
+            "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "rebaselined": True,
+            "rebaseline_reason": args.reason,
+        }
+        st.setdefault("history", []).append({
+            "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "variant": res["variant"], "score": res["family_mean_total"],
+            "passed": True, "reason": f"⚠️ 重新校準基準：{args.reason}",
+            "minutes": res.get("minutes", 0.0), "floor": args.floor,
+            "delta": delta, "wins": None, "vs": prod.get("variant"),
+            "rebaseline": True,
+        })
+        save_state(st)
+        xlog.append(name=res["variant"], stage="rebaseline",
+                    score=res["family_mean_total"], delta=delta,
+                    minutes=res.get("minutes", 0.0), passed=True,
+                    note=f"重新校準基準：{args.reason}")
+        print(f"基準已更新：{res['variant']}  {old:.4f} → "
+              f"{res['family_mean_total']:.4f}（{delta:+.4f}）")
+        print(f"理由：{args.reason}")
         return
 
     if args.pending:
