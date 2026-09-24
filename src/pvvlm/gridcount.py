@@ -250,6 +250,157 @@ class GridCounter:
         return nxny, ang, np.concatenate(confs).astype(np.float32)
 
 
+def strip_crops(gray, lab, box, ny):
+    """把一個連通區橫切成 ny 條帶，每條做成 (crop, 純量特徵, (y_off, 高度))。
+
+    ⚠️ **訓練與推論一定要共用這個函式。** `build_strip_dataset` 與
+       `detect_panels_rows` 都從這裡拿橫帶——分開寫兩份就是 §13.4 那個
+       「訓練看到的框和推論看到的框不一樣」的翻版，而且同樣不會在分數上露臉。
+
+    純量特徵沿用 `component_crops` 的四個量（長寬比、log 寬、log 高、填充率），
+    只是把「連通區」換成「橫帶」。
+    """
+    import cv2
+
+    x, y, w, h, k = box
+    out = []
+    ys = [round(r * h / ny) for r in range(ny + 1)]
+    for a, b in zip(ys[:-1], ys[1:]):
+        hh = b - a
+        if hh < 4 or w < 4:
+            continue
+        sub = gray[y + a : y + b, x : x + w]
+        mm = (lab[y + a : y + b, x : x + w] == k).astype(np.float32)
+        if sub.size == 0:
+            continue
+        patch = cv2.resize(sub.astype(np.float32) * mm, (CROP, CROP),
+                           interpolation=cv2.INTER_AREA) / 255.0
+        scal = np.array([w / max(hh, 1), np.log1p(w), np.log1p(hh),
+                         float(mm.mean())], np.float32)
+        out.append((patch, scal, (a, hh)))
+    return out
+
+
+def build_strip_dataset(root, indices, modality, seg_params, min_area=100,
+                        min_angle=6.0):
+    """(橫帶 crop, 純量特徵, [nx_r-1, 0, 0])——訓練「一條帶裡有幾片」。
+
+    為什麼需要它（RESULTS.md §14.12、§14.13）
+    ------------------------------------------
+    單一 (nx, ny) 描述不了參差的陣列。那種連通區在 EO 只佔 2.2%，
+    卻涵蓋 **13.4% 的 GT 框**（它們是黏成一大塊的）。
+    逐列獨立格數的上界：A 群 IoU 中位 0.5694 → **0.8142**。
+
+    ⚠️ **只對 EO 有意義。** IR 的 `len(GT) != nx*ny` 是「陣列有缺口」不是參差，
+       套逐列反而把 IoU 從 0.8876 弄壞成 0.8798（§14.13）。
+    """
+    import cv2
+
+    from .dataset import image_path, load_split
+    from .detect_classic import foreground_mask
+    from .geometry import centroid
+
+    idx = sorted(indices)
+    S = load_split(root, idx, modality=modality)
+    th = seg_params.get("threshold", 12)
+    Xs, Ss, Ys = [], [], []
+    for i in idx:
+        p = image_path(root, i, modality)
+        gray = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        if gray is None:
+            continue
+        mask = foreground_mask(gray, th, seg_params.get("open_ksize", 3))
+        _, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        comps = component_crops(gray, lab, stats, min_area)
+        if not comps:
+            continue
+        by_comp = {c[2][4]: [] for c in comps}
+        for sh in S[(i, modality)].shapes:
+            cx, cy = centroid(sh.points)
+            xi, yi = int(round(cx)), int(round(cy))
+            if 0 <= yi < lab.shape[0] and 0 <= xi < lab.shape[1]:
+                kk = int(lab[yi, xi])
+                if kk in by_comp:
+                    by_comp[kk].append(sh.points)
+        for _patch, _scal, box in comps:
+            qs = by_comp.get(box[4], [])
+            if not qs:
+                continue
+            ang = dominant_angle(qs)
+            dev = min(ang, 90.0 - ang)
+            t = grid_targets(qs, box, ang if dev >= min_angle else 0.0)
+            if t is None:
+                continue
+            ny = int(t[1])
+            counts = [len(r) for r in rows_of(qs, ny)]
+            strips = strip_crops(gray, lab, box, ny)
+            # ⚠️ `strip_crops` 會丟掉太薄的帶，所以長度可能對不上 counts——
+            #    對不上就整個連通區跳過，不要用位置硬配（§14.4 的教訓）。
+            if len(strips) != ny:
+                continue
+            for (patch, scal, _), c in zip(strips, counts):
+                Xs.append(patch)
+                Ss.append(scal)
+                Ys.append([max(0, min(MAX_N - 1, c - 1)), 0, 0])
+    if not Xs:
+        return (np.zeros((0, CROP, CROP), np.float32),
+                np.zeros((0, 4), np.float32), np.zeros((0, 3), np.int64))
+    return np.stack(Xs), np.stack(Ss), np.asarray(Ys, np.int64)
+
+
+def detect_panels_rows(image_path, counter, strip_counter, modality, threshold=12,
+                       min_area=100, open_ksize=3, min_fill=0.25):
+    """階層式切格：整塊計數器給 (nx, ny) → 切 ny 條帶 → 每條各自問有幾片。
+
+    ⚠️ `ny == 1` 時直接退回 `split_uniform`——只有一列就沒有「逐列」可言，
+       多繞一層只會引入橫帶計數器的誤差。
+    """
+    import cv2
+
+    from .detect_classic import foreground_mask, quad_from_contour, split_uniform
+
+    gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        raise FileNotFoundError(image_path)
+    mask = foreground_mask(gray, threshold, open_ksize)
+    _, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    comps = component_crops(gray, lab, stats, min_area)
+    if not comps:
+        return []
+    X = np.stack([c[0] for c in comps])
+    Sc = np.stack([c[1] for c in comps])
+    nxny, _ = counter.predict(X, Sc, modality)
+
+    out = []
+    for (_patch, _scal, box), (nx, ny) in zip(comps, nxny):
+        x, y, w, h, k = box
+        nx = int(max(1, min(MAX_N, nx)))
+        ny = int(max(1, min(MAX_N, ny)))
+        sm = (lab[y : y + h, x : x + w] == k).astype(np.uint8)
+
+        pieces = []
+        if ny > 1:
+            strips = strip_crops(gray, lab, box, ny)
+            if len(strips) == ny:
+                Xs = np.stack([t[0] for t in strips])
+                Ss = np.stack([t[1] for t in strips])
+                cnt, _ = strip_counter.predict(Xs, Ss, modality)
+                for (_p, _s, (a, hh)), c in zip(strips, cnt):
+                    nxr = int(max(1, min(MAX_N, c[0])))
+                    got = split_uniform(sm[a : a + hh, :], x, y + a, nxr, 1, min_fill)
+                    pieces.extend(got)
+        if not pieces and nx * ny > 1:
+            pieces = split_uniform(sm, x, y, nx, ny, min_fill)
+        if pieces:
+            out.extend(pieces)
+            continue
+        cnts, _ = cv2.findContours(sm, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if cnts:
+            q = quad_from_contour(max(cnts, key=cv2.contourArea))
+            out.append([(px + x, py + y) for px, py in q])
+    return out
+
+
 def rows_of(quads, ny):
     """把一個連通區裡的框依質心 y 分成 ny 列（由上而下）。
 

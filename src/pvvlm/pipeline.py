@@ -106,6 +106,36 @@ def segment_counted(params, counter, refiner=None, use_angle=False):
     return _seg
 
 
+def segment_counted_rows(params, counter, strip_counters, refiner=None):
+    """counted 切格，但 `strip_counters` 裡有的模態改用**階層式**（逐列獨立格數）。
+
+    ⚠️ `strip_counters` 只放 **EO**（RESULTS.md §14.13）：
+       同一個統計量 `len(GT) != nx*ny` 在兩個模態下是兩種現象——
+       EO 是**陣列參差**（等分格 IoU 中位 0.5694，逐列能救到 0.8142），
+       IR 是**陣列有缺口**（等分格已經 0.8876，逐列反而弄壞成 0.8798）。
+       把它當成同一件事處理就會做出一個傷害 IR 的改動。
+
+    ⚠️ 與 `segment_counted` 一樣**不吃 `target_count`**（見那邊的註解）。
+    """
+    import cv2
+
+    from .gridcount import detect_panels_counted, detect_panels_rows
+
+    def _seg(image_path, modality, target_count=None):
+        th = params[modality].get("threshold", 12)
+        sc = strip_counters.get(modality)
+        if sc is not None:
+            quads = detect_panels_rows(image_path, counter, sc, modality, threshold=th)
+        else:
+            quads = detect_panels_counted(image_path, counter, modality, threshold=th)
+        if refiner is None or not quads:
+            return quads
+        gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+        return refiner.refine(gray, quads, modality, cv2)
+
+    return _seg
+
+
 def segment_refined(params, refiner, passes=1):
     """擬合的切分器 ＋ **學習式四角精修**。
 

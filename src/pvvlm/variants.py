@@ -27,6 +27,7 @@ from .crop_clf import (
     build_crop_dataset,
 )
 from .pipeline import (
+    segment_counted_rows,
     Pipeline,
     ReasonBank,
     classify_all_normal,
@@ -1075,6 +1076,63 @@ def _count_match_L3(root, train_indices, seed=0):
     )
 
 
+def _fit_strip_counter(root, train_indices, seg, modality, seed=0):
+    """訓練「一條橫帶裡有幾片」的計數器（只有 EO 需要，見 §14.13）。"""
+    from .gridcount import GridCounter, build_strip_dataset
+
+    X, S, Y = build_strip_dataset(root, train_indices, modality, seg[modality])
+    gc = GridCounter(seed=seed)
+    gc.fit(X, S, Y, modality)
+    return gc
+
+
+def _count_rows_L3(root, train_indices, seed=0):
+    """`count_match_L3`，但 **EO 改用階層式切格**（逐列獨立格數）。
+
+    為什麼（RESULTS.md §14.12、§14.13）
+    ------------------------------------
+    計數已經結案（完美格數只值 +0.004~+0.009，§14.11），
+    切格在「矩形格表達得了」的情況下也幾乎是對的（IoU 中位 0.93，§14.12）。
+    剩下的損失集中在**矩形格描述不了的大連通區**——
+    EO 只佔 2.2% 的連通區，卻涵蓋 **13.4% 的 GT 框**。
+
+    逐列獨立格數的上界（GT 逐列片數）：
+    EO A 群 IoU 中位 0.5694 → **0.8142**、≥0.75 從 24.0% → 68.8%，
+    而 B 群 **+0.0000**（沒有自由度副作用）。
+
+    ⚠️ **只對 EO 套用。** IR 套了反而從 0.8876 掉到 0.8798。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    strip_eo = _fit_strip_counter(root, train_indices, seg, "EO", seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = memoise_segment(
+        segment_counted_rows(seg, counter, {"EO": strip_eo}, ref)
+    )
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        Af, Ac, ay = collect_aligned(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        th[m] = _blend_threshold(blend, Af, Ac, ay, m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 def _count_1pass_L3(root, train_indices, seed=0):
     """`count_match_L3`，但每個模態只收集**一次**資料。
 
@@ -1167,6 +1225,7 @@ def _count_xloc_oof_L3(root, train_indices, seed=0):
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "count_e2e_L3": _count_e2e_L3,
+    "count_rows_L3": _count_rows_L3,
     "count_1pass_L3": _count_1pass_L3,
     "count_xloc_oof_L3": _count_xloc_oof_L3,
     "count_match_L3": _count_match_L3,
