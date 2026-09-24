@@ -15,6 +15,10 @@
    計數器不依賴那個估計。兩者互斥 → fallback 只能是**整條路徑切換**。
 
 分組方式：用計數器信心的分位數切，看每一群裡兩條路徑的 F 差。
+
+⚠️ 用 **`conf_mean`**（跨連通區取平均）分組，不是 `conf_min`——
+   §14.7 量到前者的失敗偵測 AUC 是 0.8885（EO）/ 0.9677（IR），後者只有 0.82 / 0.90。
+   一張圖裡有一個難切的連通區是常態，**整體都難切**才是真的要出事。
 """
 from __future__ import annotations
 
@@ -74,7 +78,7 @@ def main():
             X = np.stack([c[0] for c in comps])
             Ssc = np.stack([c[1] for c in comps]).astype(np.float32)
             _, _, conf = counter.predict(X, Ssc, m, with_conf=True)
-            c_min = float(conf.min())
+            c = float(conf.mean())
 
             q_cnt = detect_panels_counted(p, counter, m, threshold=thr)
             if q_cnt:
@@ -92,7 +96,7 @@ def main():
             f_cnt, f_cls = image_f(gts, q_cnt), image_f(gts, q_cls)
             if f_cnt is None:
                 continue
-            rows.append((c_min, f_cnt, f_cls))
+            rows.append((c, f_cnt, f_cls))
 
         a = np.array(rows, float)
         print(f"\n{m}：n={len(a)} 張")
@@ -100,7 +104,7 @@ def main():
               f"差 {a[:,2].mean()-a[:,1].mean():+.4f}")
         qs = np.percentile(a[:, 0], [10, 25, 50])
         print(f"  {'信心分組':22s} {'n':>4s} {'計數器F':>9s} {'退回F':>9s} {'差':>9s}")
-        bounds = [(-1, qs[0], f"最低 10%（conf<{qs[0]:.3f}）"),
+        bounds = [(-1, qs[0], f"最低 10%（conf_mean<{qs[0]:.3f}）"),
                   (qs[0], qs[1], "10~25%"),
                   (qs[1], qs[2], "25~50%"),
                   (qs[2], 2, "最高 50%")]
