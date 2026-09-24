@@ -228,6 +228,11 @@ def main():
     ap.add_argument("--min-wins", type=int, default=DEFAULT_MIN_WINS)
     ap.add_argument("--no-commit", action="store_true")
     ap.add_argument("--status", action="store_true")
+    ap.add_argument("--pending", action="store_true",
+                    help="列出「只在 macro 族或只在 micro 族通過」的候選。"
+                         "⚠️ 官方用哪一族未知，gate 對兩族等權平均，"
+                         "所以會系統性擋掉只幫一族的改動——這是不確定下的正確行為，"
+                         "但官方 kit 一公布就該立刻重新評估這份清單")
     ap.add_argument("--recheck", action="store_true",
                     help="用現行 FLOOR 重判所有歷史決定，列出會翻轉的那些")
     ap.add_argument("--calibrate", default=None, metavar="VARIANT")
@@ -253,6 +258,42 @@ def main():
         for h in st.get("history", [])[-10:]:
             print(f"  {h['date']}  {h['variant']:20s} {h['score']:.4f}  {'✓' if h['passed'] else '✗'}  {h['reason']}")
         print(f"\n可用變體：{', '.join(sorted(VARIANTS))}")
+        return
+
+    if args.pending:
+        import glob as _glob
+
+        prod = st.get("production")
+        if not prod:
+            print("還沒有 production，無從比較")
+            return
+        macro = [p.name for p in PROTOCOL_FAMILY if "macro" in p.name]
+        micro = [p.name for p in PROTOCOL_FAMILY if "micro" in p.name]
+        rows = []
+        for f in sorted(_glob.glob(os.path.join("cache", "eval_*.json"))):
+            with open(f, encoding="utf-8") as fh:
+                r = json.load(fh)
+            name = r.get("variant")
+            if not name or name == prod["variant"]:
+                continue
+            pp, bp = r.get("per_protocol", {}), prod["per_protocol"]
+            if not all(k in pp for k in bp):
+                continue
+            dm = sum(pp[k] - bp[k] for k in macro) / len(macro)
+            du = sum(pp[k] - bp[k] for k in micro) / len(micro)
+            dt = r["family_mean_total"] - prod["score"]
+            if dt < args.floor and (dm >= args.floor or du >= args.floor):
+                rows.append((dm, du, dt, name))
+        print(f"production = {prod['variant']} ({prod['score']:.4f})、FLOOR = {args.floor}\n")
+        if not rows:
+            print("沒有「只在單一族通過」的候選。")
+            return
+        print("⚠️ 以下候選被整族平均擋下，但在**單一族**上超過 FLOOR：\n")
+        print(f"{'Δmacro':>9s} {'Δmicro':>9s} {'Δ整族':>9s}  變體")
+        for dm, du, dt, name in sorted(rows, reverse=True):
+            print(f"{dm:+9.4f} {du:+9.4f} {dt:+9.4f}  {name}")
+        print("\n官方 evaluation kit 公布後：確認是哪一族，"
+              "再把對應的候選重新送 gate（協定族要先縮到官方那一族）。")
         return
 
     if args.recheck:
