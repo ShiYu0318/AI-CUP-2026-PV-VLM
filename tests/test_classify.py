@@ -156,3 +156,36 @@ def test_neighbour_flag_is_also_per_modality(tmp_path):
     fn(path, "IR", [SQ, NEIGHBOUR])
     assert seen["EO"] == len(feature_names(False, False))
     assert seen["IR"] == len(feature_names(True, False))
+
+
+def test_crossloc_columns_depend_on_config_not_on_data():
+    """欄位在不在由**設定**決定，不能由**資料**決定。
+
+    回歸測試：某些影像沒有預測到 EO 裂痕時 locator 是 None，
+    第一版會整個跳過那兩欄 → 18 維與 20 維混在一起直接爆。
+    與 `use_cross` 做成全域布林的 bug 是同一個形狀。
+    """
+    from pvvlm.classify import feature_names
+    from pvvlm.crossloc import NO_CRACK_DIST
+
+    g = _gray()
+    X_off, _ = image_features(g, [SQ], use_crossloc=False)
+    X_on_nolocator, _ = image_features(g, [SQ], use_crossloc=True, locator=None)
+    assert X_off.shape[1] == len(feature_names()) == 18
+    assert X_on_nolocator.shape[1] == len(feature_names(False, False, True)) == 20
+    # 沒有裂痕時距離要填「很遠」，不是 0
+    assert X_on_nolocator[0, -2] == NO_CRACK_DIST
+    assert X_on_nolocator[0, -1] == 0.0
+
+
+def test_crossloc_distance_is_small_next_to_a_crack():
+    import numpy as np
+
+    from pvvlm.crossloc import crack_locator
+
+    eo = [SQ, NEIGHBOUR]
+    loc = crack_locator(eo, ["crack", "solar_panel"])
+    assert loc is not None
+    X, _ = image_features(_gray(), [SQ, NEIGHBOUR], use_crossloc=True, locator=loc)
+    # 第一個框就在裂痕位置上，第二個在另一端
+    assert X[0, -2] < X[1, -2]

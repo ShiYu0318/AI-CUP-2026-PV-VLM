@@ -356,6 +356,7 @@ def classify_by_blend(blend, thresholds, neighbour_modalities=(), cross_modaliti
             use_neighbours=modality in neighbour_modalities,
             cross=cross if modality in cross_modalities else None,
             locator=locator if modality in crossloc_modalities else None,
+            use_crossloc=modality in crossloc_modalities,
         )
         labels = ["solar_panel"] * len(quads)
         if len(keep) == 0:

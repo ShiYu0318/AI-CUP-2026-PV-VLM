@@ -96,7 +96,8 @@ def crop_features(gray, quad):
     }
 
 
-def image_features(gray, quads, use_neighbours=False, cross=None, locator=None):
+def image_features(gray, quads, use_neighbours=False, cross=None, locator=None,
+                   use_crossloc=False):
     """一張圖所有模組的特徵矩陣，含「與同圖中位數的比值」。
 
     `use_neighbours=True` 會多出 5 個「與最近幾片模組相比」的欄位。
@@ -105,7 +106,12 @@ def image_features(gray, quads, use_neighbours=False, cross=None, locator=None):
     ⚠️ `cross` 在訓練時必須來自**模型對另一個模態的預測**，不是 GT。
        用 GT 訓練、用預測推論會造成分布不一致，量出來的增益在測試集上不存在。
     """
-    names = feature_names(use_neighbours, cross is not None, locator is not None)
+    # ⚠️ 欄位在不在由**設定**決定，不能由**資料**決定。
+    #    第一版用 `locator is not None` 判斷，結果沒有預測到 EO 裂痕的影像
+    #    少了兩欄，18 維與 20 維混在一起直接爆。
+    #    這與先前 `use_cross` 做成全域布林的 bug 是同一個形狀。
+    use_crossloc = use_crossloc or (locator is not None)
+    names = feature_names(use_neighbours, cross is not None, use_crossloc)
     raw = [crop_features(gray, q) for q in quads]
     keep = [k for k, r in enumerate(raw) if r is not None]
     if not keep:
@@ -143,9 +149,11 @@ def image_features(gray, quads, use_neighbours=False, cross=None, locator=None):
             row += [1.0 if cross > 0 else 0.0, float(cross)]
         rows.append(row)
     X = np.asarray(rows, np.float32)
-    if locator is not None:
+    if use_crossloc:
         from .crossloc import crossloc_features
 
+        # locator 為 None（這張圖沒預測到裂痕）時仍然補欄位，
+        # 填的是 NO_CRACK_DIST 而不是 0——0 的語意是「就在裂痕上」。
         xl = crossloc_features([quads[k] for k in keep], locator)
         X = np.concatenate([X, xl], axis=1) if len(X) else X
     return X, keep

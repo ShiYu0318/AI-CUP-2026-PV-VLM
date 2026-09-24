@@ -34,7 +34,8 @@ def collect(root, indices, modality, seg_params, limit=None, use_neighbours=Fals
             quads = refiner.refine(gray, quads, modality, cv2)
         X, keep = image_features(gray, quads, use_neighbours=use_neighbours,
                                  cross=None if cross is None else cross.get(i, 0),
-                                 locator=None if locators is None else locators.get(i))
+                                 locator=None if locators is None else locators.get(i),
+                                 use_crossloc=locators is not None)
         if len(keep) == 0:
             continue
         y = label_quads([quads[k] for k in keep], S[(i, modality)].shapes, an)
