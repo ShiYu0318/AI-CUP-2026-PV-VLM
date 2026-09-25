@@ -1133,6 +1133,64 @@ def _count_rows_L3(root, train_indices, seed=0):
     )
 
 
+def _count_rows_rel_e2eir_L3(root, train_indices, seed=0):
+    """現行 production ＋ **只有 IR 的門檻用端到端 macro F1 擬合**。
+
+    為什麼只有 IR（RESULTS.md §14.19）
+    ----------------------------------
+    `count_rows_rel_e2e_L3`（兩個模態都換）的逐類結果把原因說得很清楚：
+
+        hotspot   R .7613 → .7817（+0.0204）   F .8351 → .8379（+0.0028）
+        crack     R .9423 → .9399              F .9546 → .9506（**−0.0040**）
+
+    端到端門檻**確實**把 `hotspot` recall 推上去了——那是至今第一個推動它的東西
+    （rows +0.0000、rel −0.0007、xloc 0）。但它同時改了 EO 的門檻並害了 `crack`，
+    淨值只剩 +0.0001。
+
+    而 `crack` 是 **EO** 的異常、`hotspot` 是 **IR** 的異常——
+    **兩個模態的門檻是獨立的旋鈕**，沒有理由綁在一起。
+    → 只換 IR。這是 §2.4、§2.9、§8.5、§14.13 的同一個形狀：
+      這個專案裡逐模態的決定一再是對的。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    strip_eo = _fit_strip_counter(root, train_indices, seg, "EO", seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = memoise_segment(
+        segment_counted_rows(seg, counter, {"EO": strip_eo}, ref)
+    )
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed, in_ch=2)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m],
+                                    segment_fn=seg_fn, relative=True)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        if m == "IR":
+            th[m], _ = fit_threshold_end_to_end(
+                root, train_indices, m, seg[m], blend,
+                segment_fn=seg_fn, crop_fn=_blend_prob_fn(blend, relative=True),
+            )
+        else:
+            Af, Ac, ay = collect_aligned(root, train_indices, m, seg[m],
+                                         segment_fn=seg_fn, relative=True)
+            th[m] = _blend_threshold(blend, Af, Ac, ay, m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th, relative_crop=True),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 def _count_rows_rel_e2e_L3(root, train_indices, seed=0):
     """現行 production（rows ＋ rel）＋ **門檻改用端到端 macro F1 擬合**。
 
@@ -1334,6 +1392,7 @@ def _count_xloc_oof_L3(root, train_indices, seed=0):
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "count_e2e_L3": _count_e2e_L3,
+    "count_rows_rel_e2eir_L3": _count_rows_rel_e2eir_L3,
     "count_rows_rel_e2e_L3": _count_rows_rel_e2e_L3,
     "count_rows_rel_L3": _count_rows_rel_L3,
     "count_rows_L3": _count_rows_L3,
