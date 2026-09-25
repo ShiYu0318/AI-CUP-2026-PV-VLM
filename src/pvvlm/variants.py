@@ -1133,6 +1133,63 @@ def _count_rows_L3(root, train_indices, seed=0):
     )
 
 
+def _count_rows_rel_e2e_L3(root, train_indices, seed=0):
+    """現行 production（rows ＋ rel）＋ **門檻改用端到端 macro F1 擬合**。
+
+    為什麼（RESULTS.md §14.6、§14.18、§10.3）
+    -----------------------------------------
+    `hotspot` 是目前最大的單一缺口：production F .8358、還剩 **+0.0548**，
+    而缺口幾乎全在 recall（.7687 vs oracle .8527）。
+    至今沒有任何改動推動過它（rows +0.0000、rel −0.0007、xloc 0）。
+
+    一個具體的機制：**門檻的目標函數與計分的尺不一致。**
+    `_blend_threshold` 最大化 **crop 層級 F1**（每個模組等權），
+    但計分是**三類 macro**——444 個 `hotspot` 與 55,810 個 `solar_panel` 等權。
+    crop 層級最佳的門檻會嚴重低估 `hotspot` recall 的價值。
+
+    `fit_threshold_end_to_end` 正是針對這件事。它單獨送是 +0.0009
+    （六把尺全正、次 FLOOR，§10.3），當時就標記「與下一個改動合併時重測」。
+    §14.18 剛驗證了這個合併策略可行。
+
+    ⚠️ `count_e2e_L3` 與 `count_relcnn_e2e_L3` 都帶著 §14.4 的過濾器分歧
+       （`collect` / `build_crop_dataset` 走古典路徑、推論走 counted），
+       所以它們的分數不可信。這裡兩邊都走 `segment_fn=seg_fn`。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    strip_eo = _fit_strip_counter(root, train_indices, seg, "EO", seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = memoise_segment(
+        segment_counted_rows(seg, counter, {"EO": strip_eo}, ref)
+    )
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed, in_ch=2)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m],
+                                    segment_fn=seg_fn, relative=True)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        # ⚠️ `relative=True` 必須與 CNN 的輸入通道數一致，否則直接維度不合
+        th[m], _ = fit_threshold_end_to_end(
+            root, train_indices, m, seg[m], blend,
+            segment_fn=seg_fn, crop_fn=_blend_prob_fn(blend, relative=True),
+        )
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th, relative_crop=True),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 def _count_rows_rel_L3(root, train_indices, seed=0):
     """EO 階層式切格 ＋ crop CNN 的「相對亮度」通道，兩個正交的次 FLOOR 改動合併。
 
@@ -1277,6 +1334,7 @@ def _count_xloc_oof_L3(root, train_indices, seed=0):
 VARIANTS = {
     "classic_floor": _classic_no_text,
     "count_e2e_L3": _count_e2e_L3,
+    "count_rows_rel_e2e_L3": _count_rows_rel_e2e_L3,
     "count_rows_rel_L3": _count_rows_rel_L3,
     "count_rows_L3": _count_rows_L3,
     "count_1pass_L3": _count_1pass_L3,
