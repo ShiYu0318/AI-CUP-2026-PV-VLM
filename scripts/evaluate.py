@@ -16,6 +16,11 @@
 """
 from __future__ import annotations
 
+# ⚠️ **必須是第一個 pvvlm import**：它設定 OMP/BLAS 的執行緒數環境變數，
+#    而那些變數只在 numpy / torch / cv2 被 import 之前設定才有效。
+#    沒有它的話，同一個變體跑兩次會差 ~0.001（與 FLOOR 同量級，見 §14.26）。
+import pvvlm.repro  # noqa: F401  # isort: skip
+
 import argparse
 import json
 import statistics
@@ -82,6 +87,10 @@ def main():
     ap.add_argument("--no-log", action="store_true")
     ap.add_argument("--json", default=None)
     args = ap.parse_args()
+
+    # ⚠️ 環境變數擋 BLAS/OpenMP，這一行擋 torch 與 OpenCV 自己的執行緒池。
+    #    兩者都要，缺一個就還是不可重現（§14.26）。
+    pvvlm.repro.pin_runtime()
 
     idx = list_indices(args.root)
     if args.limit:
