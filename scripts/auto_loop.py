@@ -202,22 +202,90 @@ def calibrate(variant, runs, folds, limit, text, root, what="clf"):
     訓練式變體真正的雜訊來自**權重初始化**，要換 `--clf-seed` 才量得到。
     `--calibrate-what {split,clf}` 選要換哪一個；含分類器的變體一律用 `clf`。
     """
-    vals = []
+    vals = measure_seeds(variant, runs, folds, limit, text, root, what)
+    if len(vals) < 2:
+        print("樣本不足，無法估標準差")
+        return
+    xs = [v for _, v in sorted(vals.items())]
+    std = statistics.pstdev(xs)
+    print(f"\n{variant}：平均 {statistics.fmean(xs):.4f}、標準差 {std:.4f}（{len(xs)} 次）")
+    print(f"→ 這是**絕對分數**在不同 seed 間的 std = {std:.4f}")
+    print("\n⚠️ **不要直接把 2×std 當成 FLOOR。** gate 做的是**成對比較**"
+          "（variant@seed0 vs baseline@seed0），\n"
+          "   量測已經是決定性的（§14.27），所以那個成對差沒有量測雜訊。\n"
+          "   seed 之間的變異在相減時大部分會抵銷——**用絕對分數的 std 當 FLOOR 會過度保守**。\n"
+          "   → 正確的門檻用 `--calibrate-delta <variant>` 量：**成對差**在不同 seed 間的 std。")
+
+
+def measure_seeds(variant, runs, folds, limit, text, root, what="clf"):
+    """在 runs 個 seed 上量同一個變體，回傳 {seed: 整族平均}，並存檔。
+
+    ⚠️ `run_variant` 每次都覆寫 `cache/eval_<variant>.json`，
+       所以逐 seed 的結果**必須另外存**，否則跑完就只剩最後一個 seed 的。
+       （第一版就是這樣，害得成對校準得重跑整組。）
+    """
+    out = os.path.join("cache", f"calib_{variant}_{what}.json")
+    vals = {}
+    if os.path.exists(out):
+        with open(out, encoding="utf-8") as f:
+            vals = {int(k): v for k, v in json.load(f).get("scores", {}).items()}
+        if vals:
+            print(f"  （沿用 {out} 裡已量過的 seed：{sorted(vals)}）")
     for k in range(runs):
+        if k in vals:
+            print(f"  {what}-seed {k}：{vals[k]:.4f}（快取）")
+            continue
         kw = {"seed": 42 + k} if what == "split" else {"clf_seed": k}
         res, log = run_variant(variant, folds, limit, text, root, **kw)
         if res is None:
             print(f"  {what}-seed {k} 失敗，見 {log}")
             continue
-        vals.append(res["family_mean_total"])
-        print(f"  {what}-seed {list(kw.values())[0]}：{vals[-1]:.4f}")
-    if len(vals) < 2:
-        print("樣本不足，無法估標準差")
+        vals[k] = res["family_mean_total"]
+        print(f"  {what}-seed {k}：{vals[k]:.4f}")
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump({"variant": variant, "what": what, "folds": folds,
+                       "gate_version": xlog.GATE_VERSION,
+                       "scores": {str(a): b for a, b in vals.items()}}, f,
+                      ensure_ascii=False, indent=2)
+    return vals
+
+
+def calibrate_delta(variant, baseline, runs, folds, limit, text, root, what="clf"):
+    """**成對**校準：在同一組 seed 上量基準與候選，回報**差**的平均與 std。
+
+    為什麼這才是對的（RESULTS.md §14.31）
+    --------------------------------------
+    gate 判定用的是 `variant@seed0 − baseline@seed0`，是一個**成對**統計量。
+    絕對分數在 seed 之間的 std 是 0.0016，但那裡面包含
+    「這組權重初始化剛好比較好」這種**兩邊共用**的成分——相減就抵銷了。
+
+    拿絕對 std 當 FLOOR 會**過度保守**：0.0032 的門檻會把最近每一個
+    真實候選（+0.0003~+0.0016）全部擋掉，而其中有些可能是真的。
+
+    成對差的 std 問的是對的問題：**這個效果換一組 seed 還在嗎。**
+    """
+    print(f"成對校準：{variant} vs {baseline}（{what}-seed 0..{runs - 1}）\n")
+    print(f"基準 {baseline}：")
+    b = measure_seeds(baseline, runs, folds, limit, text, root, what)
+    print(f"\n候選 {variant}：")
+    v = measure_seeds(variant, runs, folds, limit, text, root, what)
+    common = sorted(set(b) & set(v))
+    if len(common) < 2:
+        print("\n共同的 seed 不足兩個，無法估成對差的 std")
         return
-    std = statistics.pstdev(vals)
-    print(f"\n{variant}：平均 {statistics.fmean(vals):.4f}、標準差 {std:.4f}（{len(vals)} 次）")
-    print(f"→ 建議 FLOOR = 2×std = {2 * std:.4f}")
-    print("  低於這個門檻的『增益』多半是雜訊。把它寫進 DEFAULT_FLOOR。")
+    deltas = [v[k] - b[k] for k in common]
+    print(f"\n{'seed':>6s} {'基準':>9s} {'候選':>9s} {'差':>10s}")
+    for k, d in zip(common, deltas):
+        print(f"{k:6d} {b[k]:9.4f} {v[k]:9.4f} {d:+10.4f}")
+    m, sd = statistics.fmean(deltas), statistics.pstdev(deltas)
+    print(f"\n成對差：平均 {m:+.4f}、標準差 {sd:.4f}（{len(deltas)} 個 seed）")
+    print(f"→ **FLOOR 應該設 2×成對 std = {2 * sd:.4f}**")
+    print(f"   對照：絕對分數的 std 給出的 {2 * statistics.pstdev([b[k] for k in common]):.4f}"
+          "（過度保守，見 docstring）")
+    if m - 2 * sd > 0:
+        print(f"   ⚠️ 平均差 {m:+.4f} 減去 2×std 之後仍為正 → 這個效果在換 seed 之後還在。")
+    else:
+        print(f"   ⚠️ 平均差 {m:+.4f} 的 2σ 區間涵蓋 0 → **這個效果換 seed 之後不保證存在**。")
 
 
 def main():
@@ -255,6 +323,10 @@ def main():
     ap.add_argument("--calibrate-runs", type=int, default=4)
     ap.add_argument("--calibrate-what", choices=["split", "clf"], default="clf",
                     help="換哪一個 seed。含分類器的變體一律用 clf")
+    ap.add_argument("--calibrate-delta", default=None, metavar="VARIANT",
+                    help="**成對**校準：在同一組 seed 上量現行 production 與這個候選，"
+                         "回報**差**的平均與 std。⚠️ 這才是 FLOOR 該用的統計量——"
+                         "gate 判定本身就是成對的，用絕對分數的 std 會過度保守（§14.31）。")
     args = ap.parse_args()
 
     st = load_state()
@@ -420,6 +492,14 @@ def main():
     if args.calibrate:
         calibrate(args.calibrate, args.calibrate_runs, args.folds, args.limit,
                   args.text, args.root, args.calibrate_what)
+        return
+
+    if args.calibrate_delta:
+        prod = (st.get("production") or {}).get("variant")
+        if not prod:
+            sys.exit("還沒有 production 可以當基準——先跑一個變體建立基準")
+        calibrate_delta(args.calibrate_delta, prod, args.calibrate_runs, args.folds,
+                        args.limit, args.text, args.root, args.calibrate_what)
         return
 
     queue = [q.strip() for q in args.queue.split(",") if q.strip()]
