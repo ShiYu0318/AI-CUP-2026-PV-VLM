@@ -60,6 +60,10 @@ pooled 分數幾乎與 seed 無關。**訓練式變體會多一份初始化雜�
 """
 from __future__ import annotations
 
+# ⚠️ **必須早於 numpy / torch / cv2 的 import**：固定執行緒數，
+#    否則同一份輸入在不同機器負載下會給出不同的數字（RESULTS.md §14.26）。
+import pvvlm.repro  # noqa: F401  # isort: skip
+
 import argparse
 import json
 import os

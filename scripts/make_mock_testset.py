@@ -17,6 +17,10 @@ EO/IR 的配對要對上、座標不能有 NaN、檔案不能超過 50 MB。
 """
 from __future__ import annotations
 
+# ⚠️ **必須早於 numpy / torch / cv2 的 import**：固定執行緒數，
+#    否則同一份輸入在不同機器負載下會給出不同的數字（RESULTS.md §14.26）。
+import pvvlm.repro  # noqa: F401  # isort: skip
+
 import argparse
 import csv
 import os

@@ -25,6 +25,10 @@ IR 門檻那一段**，`_finish` 對 EO 只用 `th["EO"]`，配對是逐類別�
 """
 from __future__ import annotations
 
+# ⚠️ **必須早於 numpy / torch / cv2 的 import**：固定執行緒數，
+#    否則同一份輸入在不同機器負載下會給出不同的數字（RESULTS.md §14.26）。
+import pvvlm.repro  # noqa: F401  # isort: skip
+
 import argparse
 
 

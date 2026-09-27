@@ -12,6 +12,10 @@ gate 預設跑 `--text bigram`（毫秒級代理指標），所以它報的總�
 """
 from __future__ import annotations
 
+# ⚠️ **必須早於 numpy / torch / cv2 的 import**：固定執行緒數，
+#    否則同一份輸入在不同機器負載下會給出不同的數字（RESULTS.md §14.26）。
+import pvvlm.repro  # noqa: F401  # isort: skip
+
 import argparse
 import json
 import os
@@ -31,6 +35,9 @@ def main():
     ap.add_argument("--eval-json", default=None,
                     help="gate 存的 per_protocol F1_TIoU；預設 cache/eval_<variant>.json")
     args = ap.parse_args()
+
+    # ⚠️ 環境變數擋 BLAS/OpenMP，這一行擋 torch 與 OpenCV 的執行緒池。
+    pvvlm.repro.pin_runtime()
 
     idx = list_indices(args.root)
     S = load_split(args.root, idx)
