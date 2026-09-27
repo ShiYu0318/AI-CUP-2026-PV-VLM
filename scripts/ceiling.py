@@ -52,6 +52,11 @@ def main():
                          "拿它來決定下一步會指錯方向")
     ap.add_argument("--ens", type=int, default=0,
                     help="精修用幾個 seed 的集成（0 = 單一模型）")
+    ap.add_argument("--rows", action="store_true",
+                    help="EO 用**階層式切格**（逐列獨立格數）＝ 2026-09-27 起的 production。"
+                         "⚠️ 需要同時給 --count（橫帶計數器建立在整塊計數器之上）。"
+                         "不給這個旗標量到的是**已經下線的**切分器的上界——"
+                         "§14.1 就是這樣指錯了一次方向")
     ap.add_argument("--count", action="store_true",
                     help="用 CNN 計數器決定切格（= 現行 production）。"
                          "⚠️ 上界會隨著被診斷的那一段改變而失效——"
@@ -78,10 +83,17 @@ def main():
             else:
                 ref = _fit_refiner(args.root, set(tr), seg)
         counter = None
+        strip = None
         if args.count:
             from pvvlm.variants import _fit_counter  # noqa: PLC2701
 
             counter = _fit_counter(args.root, set(tr), seg)
+        if args.rows:
+            if counter is None:
+                raise SystemExit("--rows 需要同時給 --count")
+            from pvvlm.variants import _fit_strip_counter  # noqa: PLC2701
+
+            strip = {"EO": _fit_strip_counter(args.root, set(tr), seg, "EO")}
         gt, pred_oracle_cls, pred_all_panel = {}, {}, {}
         gt_all_panel = {}
         for i in va:
@@ -89,7 +101,13 @@ def main():
                 key = f"{m}/image/{i}.jpg"
                 shapes = S[(i, m)].shapes
                 an = MODALITY_ANOMALY[m]
-                if counter is not None:
+                if strip is not None and m in strip:
+                    from pvvlm.gridcount import detect_panels_rows
+
+                    quads = detect_panels_rows(
+                        image_path(args.root, i, m), counter, strip[m], m,
+                        threshold=seg[m].get("threshold", 12))
+                elif counter is not None:
                     from pvvlm.gridcount import detect_panels_counted
 
                     quads = detect_panels_counted(
