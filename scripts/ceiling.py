@@ -146,6 +146,8 @@ def main():
         )
 
     tag = ("CNN 計數器" if args.count else "啟發式切格")
+    if args.rows:
+        tag += " ＋ EO 階層式切格"
     tag += " ＋ 精修" + (f"（{args.ens} seed 集成）" if args.ens > 1 else "") if args.refine else ""
     print(f"上界拆解（{args.folds} 折、全 {len(idx)} 個 index、整族協定平均 F1_TIoU、{tag}）\n")
     for k, v in rows.items():
