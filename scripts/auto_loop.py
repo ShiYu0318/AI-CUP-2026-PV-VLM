@@ -130,8 +130,17 @@ def save_state(st, path=STATE_PATH):
         json.dump(st, f, ensure_ascii=False, indent=2)
 
 
-def run_variant(variant, folds, limit, text, root, seed=42, clf_seed=0):
-    out = os.path.join("cache", f"eval_{variant}.json")
+def run_variant(variant, folds, limit, text, root, seed=42, clf_seed=0, out=None):
+    """跑一個變體並回傳它的評測結果。
+
+    ⚠️ `out` 預設是 `cache/eval_<variant>.json`——那是 gate 的**正式基準檔**，
+       `--pending` 與逐協定比較都讀它。
+       **非 gate 的跑（例如換 seed 的校準）一定要給 `out`**，否則會把正式檔
+       覆寫成別的 seed 的結果，而且不會有任何徵兆。
+       （2026-09-28 真的發生過：校準跑完之後 `eval_count_rows_rel_L3.json`
+       變成 clf-seed 3 的內容，害一次上界比較拿錯了對照組。）
+    """
+    out = out or os.path.join("cache", f"eval_{variant}.json")
     cmd = [
         sys.executable,
         os.path.join("scripts", "evaluate.py"),
@@ -250,6 +259,8 @@ def measure_seeds(variant, runs, folds, limit, text, root, what="clf"):
             print(f"  {what}-seed {k}：{vals[k]:.4f}（快取）")
             continue
         kw = {"seed": 42 + k} if what == "split" else {"clf_seed": k}
+        # ⚠️ 寫到 seed 專屬的檔名，**不要碰 gate 的正式基準檔**（見 run_variant）
+        kw["out"] = os.path.join("cache", f"calibrun_{variant}_{what}{k}.json")
         res, log = run_variant(variant, folds, limit, text, root, **kw)
         if res is None:
             print(f"  {what}-seed {k} 失敗，見 {log}")
