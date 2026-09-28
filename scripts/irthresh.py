@@ -51,13 +51,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="train_set")
     ap.add_argument("--folds", type=int, default=4)
+    ap.add_argument("--fold", type=int, default=0,
+                    help="要量哪一折。⚠️ `hotspot` 的折間變異是 0.7973~0.8872"
+                         "（§14.38），只量一折會把折運氣當成上界——"
+                         "§14.36 就是這樣誤判了 +0.048")
     args = ap.parse_args()
 
     import cv2
 
     idx = list_indices(args.root)
-    tr, va = kfold_splits(idx, k=args.folds)[0]
-    print(f"折 0：建現行 production（rows ＋ rel）的元件…", flush=True)
+    tr, va = kfold_splits(idx, k=args.folds)[args.fold]
+    print(f"折 {args.fold}：建現行 production（rows ＋ rel）的元件…", flush=True)
     seg = _fit_segmenter_choice(args.root, set(tr))
     counter = _fit_counter(args.root, set(tr), seg, seed=0)
     strip_eo = _fit_strip_counter(args.root, set(tr), seg, "EO", seed=0)
