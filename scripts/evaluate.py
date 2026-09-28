@@ -106,6 +106,7 @@ def main():
 
     per_proto = {p.name: [] for p in PROTOCOL_FAMILY}
     per_class = {}
+    fold_class = []
     per_total = {p.name: [] for p in PROTOCOL_FAMILY}
     text_vals = []
     with xlog.Timer() as timer:
@@ -124,6 +125,12 @@ def main():
                     # 落在哪一類。⚠️ 只在協定 A 上收，與 ceiling.py 同一把尺。
                     for c, v in r["per_class"].items():
                         per_class.setdefault(c, []).append(v)
+                    # ⚠️ 逐折也要留：折間變異可以大到把「四折平均」與
+                    #    「某一折的上界」混為一談（§14.37 就是這樣誤判了 +0.048）。
+                    fold_class.append({
+                        c: {"recall": v["recall"], "precision": v["precision"]}
+                        for c, v in r["per_class"].items()
+                    })
 
     fam_mean = statistics.fmean(statistics.fmean(v) for v in per_proto.values())
     fam_total = (
@@ -144,6 +151,17 @@ def main():
     if text_vals:
         print(f"{'F1_TEXT':26s} {statistics.fmean(text_vals):9.4f}")
         print(f"{'整族平均 F1（0.7/0.3）':26s} {fam_total:9.4f}")
+    if fold_class:
+        print("\n逐折的 F（協定 A）——折間變異")
+        cls = sorted(fold_class[0])
+        print("  " + "".join(f"{c:>14s}" for c in cls))
+        for k, fc in enumerate(fold_class):
+            row = []
+            for c in cls:
+                R, P = fc[c]["recall"], fc[c]["precision"]
+                F = 2 * P * R / (P + R) if (P + R) and R == R and P == P else float("nan")
+                row.append(f"{F:14.4f}")
+            print(f"  折{k} " + "".join(row))
     if per_class:
         print("\n逐類（協定 A）")
         for c, vs in sorted(per_class.items()):
@@ -165,6 +183,8 @@ def main():
         "per_protocol_std": {k: statistics.pstdev(v) for k, v in per_proto.items()},
         # ⚠️ 逐類只在**協定 A** 上量，與 `ceiling.py` 的逐類輸出同一把尺，
         #    兩邊才能相減得出「這一類的分類還剩多少空間」。
+        # 逐折的逐類（協定 A）——比較「某一折的診斷」與「四折平均」時一定要看它
+        "per_fold_class_protocol_a": fold_class,
         "per_class_protocol_a": {
             c: dict(zip(("recall", "precision", "F"), _class_rpf(vs)))
             for c, vs in per_class.items()
