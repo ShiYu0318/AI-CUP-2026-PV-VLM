@@ -52,6 +52,9 @@ def main():
                          "拿它來決定下一步會指錯方向")
     ap.add_argument("--ens", type=int, default=0,
                     help="精修用幾個 seed 的集成（0 = 單一模型）")
+    ap.add_argument("--tight", action="store_true",
+                    help="格子用 `minAreaRect`（旋轉矩形）＝ 2026-09-29 起的 production。"
+                         "⚠️ 不給這個旗標量到的是**已經下線的**切分器的上界")
     ap.add_argument("--rows", action="store_true",
                     help="EO 用**階層式切格**（逐列獨立格數）＝ 2026-09-27 起的 production。"
                          "⚠️ 需要同時給 --count（橫帶計數器建立在整塊計數器之上）。"
@@ -106,13 +109,13 @@ def main():
 
                     quads = detect_panels_rows(
                         image_path(args.root, i, m), counter, strip[m], m,
-                        threshold=seg[m].get("threshold", 12))
+                        threshold=seg[m].get("threshold", 12), tight=args.tight)
                 elif counter is not None:
                     from pvvlm.gridcount import detect_panels_counted
 
                     quads = detect_panels_counted(
                         image_path(args.root, i, m), counter, m,
-                        threshold=seg[m].get("threshold", 12))
+                        threshold=seg[m].get("threshold", 12), tight=args.tight)
                 else:
                     quads = segment_with(seg[m], image_path(args.root, i, m))
                 if ref is not None and quads:
@@ -148,6 +151,8 @@ def main():
     tag = ("CNN 計數器" if args.count else "啟發式切格")
     if args.rows:
         tag += " ＋ EO 階層式切格"
+    if args.tight:
+        tag += " ＋ 旋轉框"
     tag += " ＋ 精修" + (f"（{args.ens} seed 集成）" if args.ens > 1 else "") if args.refine else ""
     print(f"上界拆解（{args.folds} 折、全 {len(idx)} 個 index、整族協定平均 F1_TIoU、{tag}）\n")
     for k, v in rows.items():
