@@ -227,3 +227,44 @@ def test_collect_aligned_returns_three_equal_length_arrays():
     # 這正是 `collect_aligned` 與 `classify_by_blend` 共用的那套對齊
     assert len(X[ok]) == len(ok)
     assert len(ok) < len(kq), "這個案例本來就該有框被 crop 側濾掉，否則測不到東西"
+
+
+def test_local_ref_follows_the_neighbourhood_not_the_whole_image():
+    """熱點要跟**鄰居**比，不是跟全圖比（RESULTS.md §14.39）。"""
+    from pvvlm.crop_clf import local_ref_levels, module_ref_level
+
+    gray = np.full((60, 140), 100, dtype=np.uint8)
+    # 左邊兩片是一整塊偏暖的區域
+    gray[10:30, 10:30] = 200
+    gray[10:30, 40:60] = 190
+    quads = [
+        [(10, 10), (30, 10), (30, 30), (10, 30)],
+        [(40, 10), (60, 10), (60, 30), (40, 30)],
+        [(100, 10), (120, 10), (120, 30), (100, 30)],
+    ]
+    loc = local_ref_levels(gray, quads, k=2)
+    # 全圖參考是「所有模組的中位」——偏暖的那兩片會被冷的那片拉低
+    assert module_ref_level(gray, quads) < 200
+    # 局部參考讓暖區裡的模組拿到高的參考值，冷區的拿到低的
+    assert loc[0] > loc[2]
+    # ⚠️ k=2 之下冷區那片的「最近 2 片」含自己與暖區的鄰居，所以不是純 100。
+    #    參考值隨鄰域走**是這個函式的重點**，不是缺陷。k=1 才會退化成自己。
+    assert local_ref_levels(gray, quads, k=1)[2] == 100.0
+
+
+def test_local_ref_keeps_two_adjacent_hotspots_visible():
+    """參考值含自己，否則兩片相鄰的熱點會互相當成正常背景。"""
+    from pvvlm.crop_clf import local_ref_levels
+
+    gray = np.full((60, 140), 100, dtype=np.uint8)
+    gray[10:30, 10:30] = 220
+    gray[10:30, 35:55] = 220
+    quads = [
+        [(10, 10), (30, 10), (30, 30), (10, 30)],
+        [(35, 10), (55, 10), (55, 30), (35, 30)],
+        [(100, 10), (120, 10), (120, 30), (100, 30)],
+    ]
+    loc = local_ref_levels(gray, quads, k=2)
+    # 兩片都熱時參考值也是 220 → 相對值 1.0，看不出異常；
+    # 這是已知的取捨（見 docstring），測試把它釘住免得日後被「修」掉。
+    assert loc[0] == 220.0

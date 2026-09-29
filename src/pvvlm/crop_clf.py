@@ -61,8 +61,64 @@ def module_ref_level(gray, quads):
     return float(_np.median(vals)) if vals else 128.0
 
 
+def module_levels(gray, quads):
+    """每個模組自己的中位亮度（對不出來的框回傳 nan）。"""
+    import numpy as _np
+
+    from .geometry import bbox
+
+    h, w = gray.shape
+    out = []
+    for q in quads:
+        x0, y0, x1, y1 = bbox(q)
+        x0 = max(0, int(x0)); y0 = max(0, int(y0))
+        x1 = min(w, int(x1)); y1 = min(h, int(y1))
+        if x1 - x0 >= 2 and y1 - y0 >= 2:
+            out.append(float(_np.median(gray[y0:y1, x0:x1])))
+        else:
+            out.append(float("nan"))
+    return _np.asarray(out, _np.float32)
+
+
+def local_ref_levels(gray, quads, k=8):
+    """**逐模組**的參考亮度：最近 k 片模組（含自己）的中位。
+
+    為什麼需要它（RESULTS.md §14.39）
+    ---------------------------------
+    `module_ref_level` 回傳**單一純量**（全圖模組的中位），
+    所以相對通道是拿每個 crop 去除一個全圖共用的數字。
+
+    ⚠️ 那對 `hotspot` 是錯的參考系。熱點的物理定義是「比**周圍**熱」，
+       而陣列常有整片偏暖的區域（日照角度、遮蔽、整串偏熱）：
+       **暖區裡真正的熱點看起來正常，冷區裡正常的模組看起來偏熱。**
+       這正好解釋 §14.18 為什麼相對通道幫了 `crack` 卻沒幫 `hotspot`——
+       裂痕的暗是**絕對**的，熱點的熱是**相對**的。
+
+    ⚠️ 參考值算進自己會稀釋對比，但 k=8 之下自己只佔 1/8，
+       而排除自己會讓「兩片相鄰的熱點」互相抵銷（它們會互相當成正常背景）。
+       所以刻意含自己。
+    """
+    import numpy as _np
+
+    from .geometry import centroid
+
+    lv = module_levels(gray, quads)
+    if len(quads) == 0:
+        return lv
+    c = _np.asarray([centroid(q) for q in quads], _np.float32)
+    d = _np.sqrt(((c[:, None, :] - c[None, :, :]) ** 2).sum(-1))
+    out = _np.empty(len(quads), _np.float32)
+    kk = min(k, len(quads))
+    for i in range(len(quads)):
+        near = _np.argsort(d[i])[:kk]
+        vals = lv[near]
+        vals = vals[~_np.isnan(vals)]
+        out[i] = float(_np.median(vals)) if len(vals) else 128.0
+    return out
+
+
 def build_crop_dataset(root, indices, modality, seg_params, refiner=None,
-                       relative=False, segment_fn=None):
+                       relative=False, segment_fn=None, local_ref=False):
     """(crops, labels)。標籤與 `label_quads` 用同一條 IoU>0.5 規則。
 
     `relative=True` 時 crop 變成兩個通道：原始亮度 ＋ 除以同圖模組中位的相對亮度。
@@ -86,9 +142,13 @@ def build_crop_dataset(root, indices, modality, seg_params, refiner=None,
         if refiner is not None and segment_fn is None:
             quads = refiner.refine(gray, quads, modality, cv2)
         y = label_quads(quads, S[(i, modality)].shapes, an)
-        ref = module_ref_level(gray, quads) if relative else None
-        for q, lab in zip(quads, y):
-            s = make_sample(gray, q, cv2, ref_level=ref)
+        # ⚠️ `local_ref` 時參考值是**逐模組**的，要按 quad 的索引取，不能共用一個純量
+        refs = (local_ref_levels(gray, quads) if local_ref
+                else None) if relative else None
+        ref = module_ref_level(gray, quads) if (relative and not local_ref) else None
+        for j, (q, lab) in enumerate(zip(quads, y)):
+            s = make_sample(gray, q, cv2,
+                            ref_level=(float(refs[j]) if refs is not None else ref))
             if s is None:
                 continue
             Xs.append(s[0])

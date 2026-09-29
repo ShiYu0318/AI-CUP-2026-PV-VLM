@@ -271,7 +271,7 @@ def oof_crack_locators(root, indices, seg, seg_fn, clf_cls, n_inner=2, seed=0):
 
 def collect_aligned(root, indices, modality, seg_params, use_neighbours=False,
                     cross=None, refiner=None, locators=None, segment_fn=None,
-                    relative=False):
+                    relative=False, local_ref=False):
     """(X_feat, X_crop, y)，三者**逐列對齊**——與 `classify_by_blend` 同一套規則。
 
     為什麼需要這個（RESULTS.md §14.4）
@@ -292,7 +292,7 @@ def collect_aligned(root, indices, modality, seg_params, use_neighbours=False,
     """
     import cv2
 
-    from .crop_clf import CROP, module_ref_level
+    from .crop_clf import CROP, local_ref_levels, module_ref_level
     from .refine import make_sample
 
     idx = sorted(indices)
@@ -319,10 +319,13 @@ def collect_aligned(root, indices, modality, seg_params, use_neighbours=False,
         y = label_quads(kq, S[(i, modality)].shapes, an)
         # ⚠️ `module_ref_level` 吃**整組** quad（與 `classify_by_blend` 一致），
         #    不是 keep 過濾後的子集——換一組就換了一把正規化的尺。
-        ref = module_ref_level(gray, quads) if relative else None
+        refs = (local_ref_levels(gray, quads) if (relative and local_ref) else None)
+        ref = module_ref_level(gray, quads) if (relative and not local_ref) else None
         crops, ok = [], []
         for j, q in enumerate(kq):
-            smp = make_sample(gray, q, cv2, ref_level=ref)
+            # ⚠️ `keep[j]` 是這個框在**原陣列**裡的索引——逐模組參考值要用它
+            smp = make_sample(gray, q, cv2,
+                             ref_level=(float(refs[keep[j]]) if refs is not None else ref))
             if smp is None:
                 continue
             crops.append(smp[0])

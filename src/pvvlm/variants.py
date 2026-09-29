@@ -1248,6 +1248,63 @@ def _count_rows_rel_e2e_L3(root, train_indices, seed=0):
     )
 
 
+def _count_rows_locref_L3(root, train_indices, seed=0):
+    """現行 production，但 **IR 的相對亮度通道改用「鄰居」當參考**。
+
+    為什麼（RESULTS.md §14.36~§14.39）
+    ----------------------------------
+    `hotspot` 是最大的單一缺口（四折 F .8388、oracle .8906）。
+    門檻已經走完：**每一折的 production 都在該折最佳門檻的 0.01~0.02 以內**
+    （折 0 完全相同），所以剩下的缺口在**排序品質**。
+
+    而排序品質有一個具體的、有物理依據的嫌疑：`module_ref_level` 回傳
+    **單一純量**（全圖模組的中位），所以相對通道是拿每個 crop
+    去除一個全圖共用的數字。
+
+    ⚠️ 那對 `hotspot` 是錯的參考系。陣列常有整片偏暖的區域
+       （日照角度、遮蔽、整串偏熱）：
+       **暖區裡真正的熱點看起來正常，冷區裡正常的模組看起來偏熱。**
+       這正好解釋 §14.18 為什麼相對通道幫了 `crack` 卻沒幫 `hotspot`——
+       **裂痕的暗是絕對的，熱點的熱是相對的。**
+
+    → `local_ref_levels`：逐模組取「最近 8 片模組（含自己）的中位」當參考。
+      **只換 IR**，EO 維持全圖參考（`crack` 在那個參考系下是有效的）。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    strip_eo = _fit_strip_counter(root, train_indices, seg, "EO", seed=seed)
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k) for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = memoise_segment(
+        segment_counted_rows(seg, counter, {"EO": strip_eo}, ref)
+    )
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed, in_ch=2)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        loc = m == "IR"
+        Xf, y = collect(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m],
+                                    segment_fn=seg_fn, relative=True, local_ref=loc)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        Af, Ac, ay = collect_aligned(root, train_indices, m, seg[m],
+                                     segment_fn=seg_fn, relative=True, local_ref=loc)
+        th[m] = _blend_threshold(blend, Af, Ac, ay, m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th, relative_crop=True,
+                                   local_ref_modalities=("IR",)),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 def _count_rows_rel_L3(root, train_indices, seed=0):
     """EO 階層式切格 ＋ crop CNN 的「相對亮度」通道，兩個正交的次 FLOOR 改動合併。
 
@@ -1394,6 +1451,7 @@ VARIANTS = {
     "count_e2e_L3": _count_e2e_L3,
     "count_rows_rel_e2eir_L3": _count_rows_rel_e2eir_L3,
     "count_rows_rel_e2e_L3": _count_rows_rel_e2e_L3,
+    "count_rows_locref_L3": _count_rows_locref_L3,
     "count_rows_rel_L3": _count_rows_rel_L3,
     "count_rows_L3": _count_rows_L3,
     "count_1pass_L3": _count_1pass_L3,
