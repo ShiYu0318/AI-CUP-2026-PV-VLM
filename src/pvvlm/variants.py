@@ -1253,6 +1253,62 @@ def _count_rows_rel_e2e_L3(root, train_indices, seed=0):
     )
 
 
+def _count_rows_tightir_L3(root, train_indices, seed=0):
+    """`count_rows_tight_L3`，但 **只有 IR 用旋轉框**，EO 維持軸對齊。
+
+    為什麼（RESULTS.md §14.43）
+    ---------------------------
+    `tight` 全開拿到 +0.0089（已採納），但逐類顯示 `crack` **小幅變差**
+    （F .9569 → .9545）。而前置量測（§14.41）本來就說兩個模態差很多：
+
+        EO  IoU≥0.9  68.0% → 71.1%（**+3.1pp**）
+        IR  IoU≥0.9  55.7% → 82.1%（**+26.4pp**，4 倍以上）
+
+    旋轉框對**近乎軸對齊**的模組會被遮罩的雜訊角落拉歪，
+    而 EO 的 `crack` 多在軸對齊的陣列上。
+    → 逐模態決定。這是 §2.4、§2.9、§14.13、§14.19 的同一個形狀。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    strip_eo = _fit_strip_counter(root, train_indices, seg, "EO", seed=seed)
+    tight_mods = ("IR",)
+
+    base_fn = memoise_segment(
+        segment_counted_rows(seg, counter, {"EO": strip_eo}, refiner=None,
+                             tight_modalities=tight_mods)
+    )
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k, segment_fn=base_fn)
+        for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = memoise_segment(
+        segment_counted_rows(seg, counter, {"EO": strip_eo}, ref,
+                             tight_modalities=tight_mods)
+    )
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed, in_ch=2)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m],
+                                    segment_fn=seg_fn, relative=True)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        Af, Ac, ay = collect_aligned(root, train_indices, m, seg[m],
+                                     segment_fn=seg_fn, relative=True)
+        th[m] = _blend_threshold(blend, Af, Ac, ay, m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th, relative_crop=True),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 def _count_rows_tight_L3(root, train_indices, seed=0):
     """現行 production，但格子的框用 **minAreaRect**（最小面積旋轉矩形）。
 
@@ -1518,6 +1574,7 @@ VARIANTS = {
     "count_e2e_L3": _count_e2e_L3,
     "count_rows_rel_e2eir_L3": _count_rows_rel_e2eir_L3,
     "count_rows_rel_e2e_L3": _count_rows_rel_e2e_L3,
+    "count_rows_tightir_L3": _count_rows_tightir_L3,
     "count_rows_tight_L3": _count_rows_tight_L3,
     "count_rows_locref_L3": _count_rows_locref_L3,
     "count_rows_rel_L3": _count_rows_rel_L3,

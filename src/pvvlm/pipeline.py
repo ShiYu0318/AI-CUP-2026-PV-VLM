@@ -106,7 +106,8 @@ def segment_counted(params, counter, refiner=None, use_angle=False):
     return _seg
 
 
-def segment_counted_rows(params, counter, strip_counters, refiner=None, tight=False):
+def segment_counted_rows(params, counter, strip_counters, refiner=None, tight=False,
+                         tight_modalities=None):
     """counted 切格，但 `strip_counters` 裡有的模態改用**階層式**（逐列獨立格數）。
 
     ⚠️ `strip_counters` 只放 **EO**（RESULTS.md §14.13）：
@@ -123,13 +124,16 @@ def segment_counted_rows(params, counter, strip_counters, refiner=None, tight=Fa
 
     def _seg(image_path, modality, target_count=None):
         th = params[modality].get("threshold", 12)
+        # ⚠️ `tight` 是逐模態的決定，不是全域開關（RESULTS.md §14.44）：
+        #    IR 的前置量測增益是 EO 的 4 倍，而 EO 的 `crack` 反而小幅變差。
+        tg = tight if tight_modalities is None else (modality in tight_modalities)
         sc = strip_counters.get(modality)
         if sc is not None:
             quads = detect_panels_rows(image_path, counter, sc, modality,
-                                       threshold=th, tight=tight)
+                                       threshold=th, tight=tg)
         else:
             quads = detect_panels_counted(image_path, counter, modality,
-                                          threshold=th, tight=tight)
+                                          threshold=th, tight=tg)
         if refiner is None or not quads:
             return quads
         gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
