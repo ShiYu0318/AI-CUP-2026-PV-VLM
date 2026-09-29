@@ -349,7 +349,7 @@ def build_strip_dataset(root, indices, modality, seg_params, min_area=100,
 
 
 def detect_panels_rows(image_path, counter, strip_counter, modality, threshold=12,
-                       min_area=100, open_ksize=3, min_fill=0.25):
+                       min_area=100, open_ksize=3, min_fill=0.25, tight=False):
     """階層式切格：整塊計數器給 (nx, ny) → 切 ny 條帶 → 每條各自問有幾片。
 
     ⚠️ `ny == 1` 時直接退回 `split_uniform`——只有一列就沒有「逐列」可言，
@@ -387,10 +387,11 @@ def detect_panels_rows(image_path, counter, strip_counter, modality, threshold=1
                 cnt, _ = strip_counter.predict(Xs, Ss, modality)
                 for (_p, _s, (a, hh)), c in zip(strips, cnt):
                     nxr = int(max(1, min(MAX_N, c[0])))
-                    got = split_uniform(sm[a : a + hh, :], x, y + a, nxr, 1, min_fill)
+                    got = split_uniform(sm[a : a + hh, :], x, y + a, nxr, 1,
+                                        min_fill, tight=tight)
                     pieces.extend(got)
         if not pieces and nx * ny > 1:
-            pieces = split_uniform(sm, x, y, nx, ny, min_fill)
+            pieces = split_uniform(sm, x, y, nx, ny, min_fill, tight=tight)
         if pieces:
             out.extend(pieces)
             continue
@@ -486,7 +487,8 @@ def build_grid_dataset(root, indices, modality, seg_params, min_area=100,
 
 
 def detect_panels_counted(image_path, counter, modality, threshold=12, min_area=100,
-                          open_ksize=3, min_fill=0.25, use_angle=False, min_angle=6.0):
+                          open_ksize=3, min_fill=0.25, use_angle=False, min_angle=6.0,
+                          tight=False):
     """門檻 → 連通區 → **用 CNN 預測的 (nx, ny, 角度) 切格** → 四邊形。
 
     與 `detect_panels_grid` 的差別是 (nx, ny) 從哪來：那邊是
@@ -537,7 +539,7 @@ def detect_panels_counted(image_path, counter, modality, threshold=12, min_area=
                 out.extend(pieces)
                 continue
         if nx * ny > 1:
-            pieces = split_uniform(sm, x, y, nx, ny, min_fill)
+            pieces = split_uniform(sm, x, y, nx, ny, min_fill, tight=tight)
             if pieces:
                 out.extend(pieces)
                 continue

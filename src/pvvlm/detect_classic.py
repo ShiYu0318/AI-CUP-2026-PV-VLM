@@ -185,6 +185,15 @@ def split_component(gray, comp_mask, x0, y0, min_size=12, rel_depth=0.55):
                 continue
             yy0, yy1 = a + int(ry[0]), a + int(ry[-1]) + 1
             xx0, xx1 = c + int(rx[0]), c + int(rx[-1]) + 1
+            if tight:
+                import cv2 as _cv2
+
+                pts = _cv2.findNonZero(sub.astype(np.uint8))
+                if pts is not None and len(pts) >= 4:
+                    box = _cv2.boxPoints(_cv2.minAreaRect(pts))
+                    out.append([(float(x0 + c + px), float(y0 + a + py))
+                                for px, py in box])
+                    continue
             out.append([
                 (float(x0 + xx0), float(y0 + yy0)),
                 (float(x0 + xx1), float(y0 + yy0)),
@@ -233,8 +242,22 @@ def _unit_size(boxes, q=0.35):
     return float(np.quantile(w, q)), float(np.quantile(h, q))
 
 
-def split_uniform(comp_mask, x0, y0, nx, ny, min_fill=0.25):
-    """把連通區的外框均勻切成 nx×ny 格，每格取其遮罩的外接框。"""
+def split_uniform(comp_mask, x0, y0, nx, ny, min_fill=0.25, tight=False):
+    """把連通區的外框均勻切成 nx×ny 格，每格取其遮罩的框。
+
+    `tight=True` 時用 `cv2.minAreaRect`（最小面積**旋轉**矩形）取代軸對齊外接框。
+
+    為什麼（RESULTS.md §14.41）
+    ---------------------------
+    軸對齊外接框對斜向模組必然偏大，而 TIoU 的 `Ot` 項正是罰框太大。
+    GT 上實測（oracle 格數、只比取框方式）：
+
+        EO  IoU>=0.9   68.0% → 71.1%    中位 0.9278 → 0.9468
+        IR  IoU>=0.9   55.7% → **82.1%**  中位 0.9073 → 0.9563
+
+    ⚠️ 換成旋轉框會改變 proposal 的分布，而精修器是在 proposal 上訓練的——
+       **兩邊都要用同一個 `tight`**，否則就是 §13.4 的訓練/推論不一致。
+    """
     h, w = comp_mask.shape
     m = comp_mask > 0
     out = []

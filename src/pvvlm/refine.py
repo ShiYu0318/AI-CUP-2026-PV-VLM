@@ -142,8 +142,17 @@ def jitter_quad(quad, rng, shift=0.08, scale=0.08):
 
 
 def build_dataset(root, indices, modality, seg_params, cross_counts=None,
-                  jitter=0, seed=0, anomaly_repeat=1):
+                  jitter=0, seed=0, anomaly_repeat=1, segment_fn=None):
     """把訓練折的 proposal 與對應 GT 做成 (X, Y)。
+
+    ⚠️ `segment_fn` 給定時用它產生 proposal，**而不是古典切分**。
+       沒有它的話精修器永遠在 `segment_with` 的框上訓練，
+       而 production 餵給它的是計數器／階層式切出來的框——
+       **這個不一致從計數器採納（§9.3）起就存在**。
+       兩者都是軸對齊的遮罩外接框，分布相近所以沒出事；
+       但換成 `tight=True` 的旋轉框之後差異就大了（§14.41）。
+       → 呼叫端要傳一個**沒有精修器**的 `segment_fn`（精修器要學的
+         正是「從未精修的 proposal 拉到 GT」）。
 
     `jitter > 0` 時，每個 proposal 會額外產生 `jitter` 個被隨機擾動的版本，
     目標仍然是同一個 GT——模型因此學得到「偏掉要怎麼拉回來」。
@@ -177,10 +186,13 @@ def build_dataset(root, indices, modality, seg_params, cross_counts=None,
     Xs, Ys = [], []
     for i in idx:
         p = image_path(root, i, modality)
-        pr = seg_params
-        if cross_counts and cross_counts.get(i):
-            pr = dict(seg_params, target_count=cross_counts[i])
-        quads = segment_with(pr, p)
+        if segment_fn is not None:
+            quads = segment_fn(p, modality)
+        else:
+            pr = seg_params
+            if cross_counts and cross_counts.get(i):
+                pr = dict(seg_params, target_count=cross_counts[i])
+            quads = segment_with(pr, p)
         if not quads:
             continue
         shapes = S[(i, modality)].shapes

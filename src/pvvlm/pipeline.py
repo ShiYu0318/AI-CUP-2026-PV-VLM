@@ -106,7 +106,7 @@ def segment_counted(params, counter, refiner=None, use_angle=False):
     return _seg
 
 
-def segment_counted_rows(params, counter, strip_counters, refiner=None):
+def segment_counted_rows(params, counter, strip_counters, refiner=None, tight=False):
     """counted 切格，但 `strip_counters` 裡有的模態改用**階層式**（逐列獨立格數）。
 
     ⚠️ `strip_counters` 只放 **EO**（RESULTS.md §14.13）：
@@ -125,9 +125,11 @@ def segment_counted_rows(params, counter, strip_counters, refiner=None):
         th = params[modality].get("threshold", 12)
         sc = strip_counters.get(modality)
         if sc is not None:
-            quads = detect_panels_rows(image_path, counter, sc, modality, threshold=th)
+            quads = detect_panels_rows(image_path, counter, sc, modality,
+                                       threshold=th, tight=tight)
         else:
-            quads = detect_panels_counted(image_path, counter, modality, threshold=th)
+            quads = detect_panels_counted(image_path, counter, modality,
+                                          threshold=th, tight=tight)
         if refiner is None or not quads:
             return quads
         gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)

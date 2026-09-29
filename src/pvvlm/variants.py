@@ -268,12 +268,17 @@ def _xseg_e2e_clf_L3(root, train_indices, seed=0):
 
 
 def _fit_refiner(root, train_indices, seg, seed=0, epochs=8, jitter=0, width=24,
-                 giou_weight=0.0, anomaly_repeat=1):
-    """在訓練折上訓練四角精修模型（每個模態一個）。"""
+                 giou_weight=0.0, anomaly_repeat=1, segment_fn=None):
+    """在訓練折上訓練四角精修模型（每個模態一個）。
+
+    ⚠️ `segment_fn` 給定時，精修器在**推論時真正會看到的 proposal** 上訓練
+       （見 `build_dataset` 的註解）。不給就是古典切分的框——
+       那與 production 的框不同，是一個既存的不一致。
+    """
     ref = CornerRefiner(epochs=epochs, seed=seed, width=width, giou_weight=giou_weight)
     for m in ("EO", "IR"):
         X, Y = build_dataset(root, train_indices, m, seg[m], jitter=jitter, seed=seed,
-                             anomaly_repeat=anomaly_repeat)
+                             anomaly_repeat=anomaly_repeat, segment_fn=segment_fn)
         ref.fit(X, Y, m)
     return ref
 
@@ -1248,6 +1253,68 @@ def _count_rows_rel_e2e_L3(root, train_indices, seed=0):
     )
 
 
+def _count_rows_tight_L3(root, train_indices, seed=0):
+    """現行 production，但格子的框用 **minAreaRect**（最小面積旋轉矩形）。
+
+    為什麼（RESULTS.md §14.41）
+    ---------------------------
+    切分還剩 **+0.0927**（分類只剩 +0.0137，6.8 倍），
+    而 §14.12 定位到症狀：能被矩形格表達的框裡，
+    **IoU≥0.9 只有 76.9%（EO）/ 58.1%（IR）**——框不夠貼。
+    TIoU 的 `Ot` 項正是罰框太大。
+
+    GT 上的前置量測（oracle 格數，只比取框方式）：
+
+        EO  IoU≥0.9  68.0% → 71.1%   中位 0.9278 → 0.9468   79% 之外 60.5% 變好
+        IR  IoU≥0.9  **55.7% → 82.1%**  中位 0.9073 → 0.9563   79.0% 變好
+
+    ⚠️ **精修器也必須換**。它原本在 `segment_with`（古典切分）的框上訓練，
+       而 production 餵的是計數器／階層式的框——那個不一致從 §9.3 起就存在，
+       只是兩邊都是軸對齊外接框所以沒出事。
+       換成旋轉框之後差異就大了 → 這裡用 `segment_fn=` 讓精修器
+       **在推論時真正會看到的 proposal 上訓練**（同一個 `tight=True`）。
+
+    ⚠️ 訓練精修器用的 `base_fn` **不含精修器**——
+       精修器要學的正是「從未精修的 proposal 拉到 GT」。
+    """
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    strip_eo = _fit_strip_counter(root, train_indices, seg, "EO", seed=seed)
+
+    base_fn = memoise_segment(
+        segment_counted_rows(seg, counter, {"EO": strip_eo}, refiner=None, tight=True)
+    )
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k, segment_fn=base_fn)
+        for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = memoise_segment(
+        segment_counted_rows(seg, counter, {"EO": strip_eo}, ref, tight=True)
+    )
+
+    gbdt = ModuleClassifier(random_state=seed)
+    cnn = CropClassifier(seed=seed, in_ch=2)
+    blend = BlendedClassifier(gbdt, cnn, weight=0.5)
+    th = {}
+    for m in ("EO", "IR"):
+        Xf, y = collect(root, train_indices, m, seg[m], segment_fn=seg_fn)
+        Xc, yc = build_crop_dataset(root, train_indices, m, seg[m],
+                                    segment_fn=seg_fn, relative=True)
+        gbdt.fit(Xf, y, m)
+        cnn.fit(Xc, yc, m)
+        Af, Ac, ay = collect_aligned(root, train_indices, m, seg[m],
+                                     segment_fn=seg_fn, relative=True)
+        th[m] = _blend_threshold(blend, Af, Ac, ay, m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_blend(blend, th, relative_crop=True),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 def _count_rows_locref_L3(root, train_indices, seed=0):
     """現行 production，但 **IR 的相對亮度通道改用「鄰居」當參考**。
 
@@ -1451,6 +1518,7 @@ VARIANTS = {
     "count_e2e_L3": _count_e2e_L3,
     "count_rows_rel_e2eir_L3": _count_rows_rel_e2eir_L3,
     "count_rows_rel_e2e_L3": _count_rows_rel_e2e_L3,
+    "count_rows_tight_L3": _count_rows_tight_L3,
     "count_rows_locref_L3": _count_rows_locref_L3,
     "count_rows_rel_L3": _count_rows_rel_L3,
     "count_rows_L3": _count_rows_L3,
