@@ -56,7 +56,7 @@ def medoid_idx(counter, pos, M):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--folds", type=int, default=4)
     ap.add_argument("--scorer", choices=["char", "bigram", "bert"], default="bert")
     ap.add_argument("--out", default=None)

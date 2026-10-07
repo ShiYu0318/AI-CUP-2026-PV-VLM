@@ -216,7 +216,7 @@ def _current_gate():
         return ""
 
 
-def cv_info(variant):
+def cv_info(variant, gate=None):
     """這個變體在 gate 上的 CV 結果。
 
     ⚠️ **只接受 gate 的正式評測**：`clf_seed == 0` 且屬於現行的尺。
@@ -225,7 +225,8 @@ def cv_info(variant):
        正式值是 0.7204）。直接讀的話，提交紀錄會**靜靜地填成另一個 seed 的結果**。
        → 檔案不合格就退回 gate 歷史裡的正式分數，逐類欄位留空並註明，不硬填。
     """
-    gate = _current_gate()
+    # `gate` 給定時用那把尺驗證（例如登記「當時用舊尺選出來的」提交），否則用現行的尺
+    gate = gate or _current_gate()
     out = {"gate_version": gate, "cv_score": "", "cv_f1_tiou": "", "cv_fold_std": "",
            "cv_crack_f": "", "cv_hotspot_f": "", "cv_panel_f": "", "cv_source": ""}
     p = os.path.join("cache", f"eval_{variant}.json")
@@ -251,7 +252,8 @@ def cv_info(variant):
     try:
         with open(os.path.join("cache", "loop_state.json"), encoding="utf-8") as f:
             hist = json.load(f).get("history", [])
-        hit = [h for h in hist if h.get("variant") == variant and h.get("score") is not None]
+        hit = [h for h in hist if h.get("variant") == variant and h.get("score") is not None
+               and (h.get("gate_version") in (None, gate))]
         if hit:
             out.update(cv_score=f"{hit[-1]['score']:.4f}",
                        cv_source="gate 歷史分數（評測檔非正式 seed，逐類不可得）")
@@ -302,7 +304,7 @@ def output_stats(sub, raw_bytes):
     }
 
 
-def record(path, variant, commit=None, note="", created_at=None, **extra):
+def record(path, variant, commit=None, note="", created_at=None, cv_gate=None, **extra):
     """登記一份提交檔，回傳它的 id。同一個檔案內容不重複登記。
 
     `extra` 可帶：train_min / infer_min / total_min / cache_hit / cache_key /
@@ -324,7 +326,7 @@ def record(path, variant, commit=None, note="", created_at=None, **extra):
         "git_commit": commit or git_head(), "env": env_info(), "note": note,
         "data_fingerprint": data_fingerprint(),
     })
-    row.update(cv_info(variant))
+    row.update(cv_info(variant, cv_gate))
     row.update(output_stats(sub, len(raw)))
     for k, v in extra.items():
         if k in FIELDS and v is not None:

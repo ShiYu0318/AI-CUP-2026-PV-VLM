@@ -31,7 +31,7 @@ from pvvlm.dataset import list_indices
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--out", default="mock_test")
     ap.add_argument("--n", type=int, default=60)
     ap.add_argument("--from-end", action="store_true",

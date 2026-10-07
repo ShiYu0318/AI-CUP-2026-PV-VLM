@@ -92,7 +92,7 @@ def detect_with_oracle_counts(root, i, modality, shapes, threshold, min_area=100
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--folds", type=int, default=4)
     args = ap.parse_args()
 

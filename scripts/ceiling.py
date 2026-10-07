@@ -20,6 +20,8 @@ from __future__ import annotations
 #    否則同一份輸入在不同機器負載下會給出不同的數字（RESULTS.md §14.26）。
 import pvvlm.repro  # noqa: F401  # isort: skip
 
+from pvvlm.scene import cv_splits  # 與 gate 同一套切法（§15.6）
+
 import argparse
 import statistics
 
@@ -40,7 +42,7 @@ def oracle_labels(quads, shapes, anomaly, thr=0.5):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--folds", type=int, default=4,
                     help="⚠️ **必須與 gate 相同**（預設 4）。"
                          "2 折的每個模型只看得到一半訓練資料，量出來的『上界』"
@@ -73,7 +75,7 @@ def main():
 
     rows = {k: [] for k in ("切分上界（框對就算對）", "oracle 分類 + 現行切分", "oracle 全部")}
     percls = {}
-    for tr, va in kfold_splits(idx, k=args.folds):
+    for tr, va in cv_splits(args.root, idx, k=args.folds):
         seg = _fit_segmenter_choice(args.root, set(tr))
         ref = None
         if args.refine:

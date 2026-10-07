@@ -26,7 +26,7 @@ from pvvlm.variants import _fit_counter, _fit_refiner, _fit_segmenter_choice  # 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--folds", type=int, default=4)
     ap.add_argument("--ens", type=int, default=3)
     args = ap.parse_args()

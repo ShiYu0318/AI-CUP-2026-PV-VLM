@@ -51,7 +51,7 @@ def pred_oracle(S):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--limit", type=int, default=200)
     args = ap.parse_args()
 

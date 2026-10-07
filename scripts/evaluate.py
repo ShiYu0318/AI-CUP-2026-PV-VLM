@@ -74,10 +74,15 @@ def _class_rpf(vs):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--variant", required=True, choices=sorted(VARIANTS))
     ap.add_argument("--folds", type=int, default=4)
     ap.add_argument("--seed", type=int, default=42, help="切分 seed")
+    ap.add_argument("--split", choices=["scene", "index"], default=None,
+                    help="交叉驗證切法。預設＝場景分組（scene）。⚠️ index 有近乎重複影格的"
+                         "洩漏（RESULTS.md §15.5），只為重現舊數字保留")
+    ap.add_argument("--scene-tau", type=float, default=None,
+                    help="場景分組的相似度門檻（預設 0.90，見 §15.6）")
     ap.add_argument("--clf-seed", type=int, default=0,
                     help="分類器的 random_state。**訓練式變體的 FLOOR 校準要換這個**——"
                          "切分 seed 的變異只有 0.0003，量不到權重初始化的雜訊")
@@ -110,7 +115,12 @@ def main():
     per_total = {p.name: [] for p in PROTOCOL_FAMILY}
     text_vals = []
     with xlog.Timer() as timer:
-        for tr, va in kfold_splits(idx, k=args.folds, seed=args.seed):
+        from pvvlm.scene import DEFAULT_SPLIT, DEFAULT_TAU, cv_splits
+
+        args.split = args.split or DEFAULT_SPLIT
+        args.scene_tau = DEFAULT_TAU if args.scene_tau is None else args.scene_tau
+        for tr, va in cv_splits(args.root, idx, k=args.folds, seed=args.seed,
+                                split=args.split, tau=args.scene_tau):
             gt, pred = run_fold(args.root, S, tr, va, args.variant, text_fn,
                                 seed=args.clf_seed)
             for p in PROTOCOL_FAMILY:
@@ -174,6 +184,8 @@ def main():
         "variant": args.variant,
         "gate_version": xlog.GATE_VERSION,
         "folds": args.folds,
+        "split": args.split,
+        "scene_tau": args.scene_tau,
         "seed": args.seed,
         "clf_seed": args.clf_seed,
         "family_mean_tiou": fam_mean,

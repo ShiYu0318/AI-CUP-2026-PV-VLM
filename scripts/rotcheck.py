@@ -29,7 +29,7 @@ from pvvlm.variants import _fit_counter, _fit_segmenter_choice  # noqa: PLC2701
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--folds", type=int, default=4)
     ap.add_argument("--split-deg", type=float, default=10.0)
     args = ap.parse_args()

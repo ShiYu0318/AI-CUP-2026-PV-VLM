@@ -27,7 +27,7 @@ from pvvlm.dataset import list_indices, load_split
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     args = ap.parse_args()
 
     idx = list_indices(args.root)

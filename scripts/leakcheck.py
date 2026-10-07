@@ -52,7 +52,7 @@ def crack_f1(root, indices, seg, clf, thr, limit=None):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--folds", type=int, default=4)
     ap.add_argument("--limit", type=int, default=250)
     args = ap.parse_args()

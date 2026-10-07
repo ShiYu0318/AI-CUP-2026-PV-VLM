@@ -90,7 +90,7 @@ def best_f1(p, y, grid=np.arange(0.05, 0.96, 0.05)):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--folds", type=int, default=4)
     ap.add_argument("--n-inner", type=int, default=2)
     ap.add_argument("--modality", default="IR")

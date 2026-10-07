@@ -32,7 +32,7 @@ import time
 from datetime import datetime
 
 #: 換量測協定就 bump。見上面的說明。
-GATE_VERSION = "2026-09-27.pinned-threads-v3"
+GATE_VERSION = "2026-10-07.scene-grouped-v4"
 #: 版本歷史（換版就等於換尺，舊基準一律作廢）
 #:   2026-09-22.tiou-family-v1  整族 TIoU 協定；沒有文字分的變體回報 F1_TIoU
 #:   2026-09-23.total-f1-v2     一律回報 0.7·TIoU + 0.3·TEXT，未配對的文字分算 0。
@@ -44,6 +44,11 @@ GATE_VERSION = "2026-09-27.pinned-threads-v3"
 #:                              與 FLOOR 0.0015 同量級——所以 v2 底下所有
 #:                              |delta| < ~0.003 的判定都是未定的（§14.26）。
 #:                              ⚠️ `repro.THREADS` 改值也要 bump。
+#:   2026-10-07.scene-grouped-v4  交叉驗證改成**場景分組＋分層**（門檻 0.90）。
+#:                              v3 以前依影像編號切：一半的驗證影像在訓練折裡有
+#:                              近乎重複的影格（相似度 >0.95），CV 大半量的是
+#:                              「認不認得看過的場景」，而測試集幾乎全是新場景
+#:                              （§15.5）。v3 以前的所有絕對分數都被高估。
 
 FIELDS = (
     "date",

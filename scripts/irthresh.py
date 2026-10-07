@@ -49,7 +49,7 @@ from pvvlm.variants import (  # noqa: PLC2701
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--folds", type=int, default=4)
     ap.add_argument("--fold", type=int, default=0,
                     help="要量哪一折。⚠️ `hotspot` 的折間變異是 0.7973~0.8872"

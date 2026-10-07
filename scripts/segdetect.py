@@ -73,7 +73,7 @@ def counter_conf(root, i, modality, counter, seg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--folds", type=int, default=4)
     ap.add_argument("--worst", type=float, default=0.10)
     args = ap.parse_args()

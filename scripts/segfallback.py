@@ -50,7 +50,7 @@ def image_f(gts, dets):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--folds", type=int, default=4)
     args = ap.parse_args()
 

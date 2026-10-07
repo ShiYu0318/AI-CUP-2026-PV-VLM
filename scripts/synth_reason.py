@@ -49,7 +49,7 @@ def medoid_from(counter, scorer):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--folds", type=int, default=4)
     ap.add_argument("--beam", type=int, default=8)
     ap.add_argument("--out", default="cache/synth_reason.json")

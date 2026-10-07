@@ -16,6 +16,8 @@ from __future__ import annotations
 #    否則同一份輸入在不同機器負載下會給出不同的數字（RESULTS.md §14.26）。
 import pvvlm.repro  # noqa: F401  # isort: skip
 
+from pvvlm.scene import cv_splits  # 與 gate 同一套切法（§15.6）
+
 import argparse
 import json
 import os
@@ -29,7 +31,7 @@ from pvvlm.variants import VARIANTS
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--variant", required=True, choices=sorted(VARIANTS))
     ap.add_argument("--folds", type=int, default=4)
     ap.add_argument("--eval-json", default=None,
@@ -44,7 +46,7 @@ def main():
     pairs = []
     tiou_a = []
     percls = {}
-    for tr, va in kfold_splits(idx, k=args.folds):
+    for tr, va in cv_splits(args.root, idx, k=args.folds):
         pipe = VARIANTS[args.variant](root=args.root, train_indices=set(tr))
         gt, pred = {}, {}
         for i in va:

@@ -173,7 +173,11 @@ def data_key(folds, limit, text, root):
        下一個變體用全資料集跑，**憑空多出 +0.02** ——
        那只是資料子集不同，不是模型變好。
     """
-    return f"folds={folds},limit={limit or 'all'},text={text},root={root}"
+    from pvvlm.scene import DEFAULT_SPLIT, DEFAULT_TAU
+
+    # ⚠️ 切法也是尺的一部分：依編號切與場景分組切的分數不可互比（§15.5）
+    return (f"folds={folds},limit={limit or 'all'},text={text},root={root},"
+            f"split={DEFAULT_SPLIT}{DEFAULT_TAU:.2f}")
 
 
 def gate(result, production, floor, min_wins, key=None):
@@ -315,7 +319,7 @@ def calibrate_delta(variant, baseline, runs, folds, limit, text, root, what="clf
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--root", default="train_set")
+    ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--queue", default="", help="逗號分隔的變體名")
     ap.add_argument("--queue-file", default=None, help="一行一個變體名（# 開頭是註解）")
     ap.add_argument("--folds", type=int, default=4)
