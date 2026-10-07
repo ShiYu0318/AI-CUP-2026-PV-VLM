@@ -29,7 +29,44 @@ import sys
 from datetime import datetime
 
 LOG = os.path.join("docs", "submissions.csv")
-FIELDS = ["id", "created_at", "file", "sha256_8", "variant", "git_commit",
+#: 變體 → **絕對**的方法描述（完整元件鏈，不依賴「現行 production 是誰」）。
+#:
+#: ⚠️ 為什麼不直接用變體的 docstring：那些都寫成「現行 production，但……」
+#:    這種**相對**描述——production 一換，那句話就失去參照。
+#:    提交紀錄要能在兩個月後單獨讀懂，所以這裡寫完整的鏈。
+_BASE = ("切分：分模態擬合前景門檻→連通區→CNN 格數計數器→EO 逐列階層式切格｜"
+         "精修：3-seed 四角精修集成｜"
+         "分類：GBDT（手工特徵）＋crop CNN（含相對亮度通道）各半混合，門檻依 crop 層級 F1｜"
+         "根因：L3 模板（依類別與 EO→IR 跨模態規則選語意群的代表句）")
+METHOD = {
+    "count_rows_tight_L3": _BASE.replace("階層式切格｜", "階層式切格→格子取最小面積旋轉矩形｜")
+                                .replace("3-seed 四角精修集成", "3-seed 四角精修集成（在旋轉框 proposal 上訓練）"),
+    "count_rows_tightir_L3": _BASE.replace("階層式切格｜", "階層式切格→僅 IR 格子取最小面積旋轉矩形｜")
+                                  .replace("3-seed 四角精修集成", "3-seed 四角精修集成（在同樣的 proposal 上訓練）"),
+    "count_rows_rel_e2eir_L3": _BASE.replace("門檻依 crop 層級 F1",
+                                             "EO 門檻依 crop 層級 F1、IR 門檻依端到端 macro F1"),
+    "count_rows_rel_L3": _BASE,
+    "count_match_L3": ("切分：分模態擬合前景門檻→連通區→CNN 格數計數器（無逐列階層）｜"
+                       "精修：3-seed 四角精修集成｜"
+                       "分類：GBDT＋crop CNN（單通道）各半混合，門檻依 crop 層級 F1｜"
+                       "根因：L3 模板"),
+    "classic_L3": "切分：古典門檻＋均勻切格（無學習元件）｜分類：無（全部 solar_panel）｜根因：L3 模板",
+}
+
+
+def method_of(variant):
+    if variant in METHOD:
+        return METHOD[variant]
+    try:
+        from pvvlm.variants import VARIANTS
+
+        doc = (VARIANTS[variant].__doc__ or "").strip().splitlines()
+        return f"（相對描述，見變體 docstring）{doc[0].strip()}" if doc else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+FIELDS = ["id", "created_at", "file", "sha256_8", "variant", "method", "git_commit",
           "gate_version", "cv_score", "n_images", "n_objects", "n_anomaly",
           "submitted_at", "public_lb", "note"]
 
@@ -84,7 +121,7 @@ def record(path, variant, commit=None, note=""):
     rid = f"S{len(rows) + 1:03d}"
     rows.append({
         "id": rid, "created_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "file": path, "sha256_8": sha, "variant": variant,
+        "file": path, "sha256_8": sha, "variant": variant, "method": method_of(variant),
         "git_commit": commit or git_head(), "gate_version": gv, "cv_score": cv,
         "n_images": len(sub), "n_objects": n_obj, "n_anomaly": n_an,
         "submitted_at": "", "public_lb": "", "note": note,
@@ -133,6 +170,9 @@ def show():
         print(f"{r['id']:5s} {r['created_at']:16s} {r['variant']:26s} {r['cv_score']:>7s} "
               f"{r['public_lb'] or '—':>7s} {r['submitted_at'] or '未送':16s} "
               f"{r['n_anomaly']:>5s} {r['git_commit']:8s} {os.path.basename(r['file'])}")
+        if r.get("method"):
+            for part in r["method"].split("｜"):
+                print(f"      {part}")
     scored = [r for r in rows if r["public_lb"] and r["cv_score"]]
     if scored:
         cv = [float(r["cv_score"]) for r in scored]
