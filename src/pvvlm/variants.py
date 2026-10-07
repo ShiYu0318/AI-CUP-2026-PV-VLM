@@ -1253,6 +1253,52 @@ def _count_rows_rel_e2e_L3(root, train_indices, seed=0):
     )
 
 
+def _count_rows_tight_dino_L3(root, train_indices, seed=0):
+    """旋轉框切分（現行最佳）＋ **DINOv2 預訓練特徵**做異常分類。
+
+    為什麼（RESULTS.md §15.11）
+    ---------------------------
+    官方 LB 上兩個異常類都是 0。在標註框上比較分類器的泛化（`scripts/clsgen.py`）：
+
+        熱點（IR）       依編號切（有洩漏）   場景分組切（v4）
+        手工特徵 GBDT    F1 0.949            F1 0.463
+        DINOv2＋邏輯迴歸  F1 0.967            F1 0.800
+
+    現行分類器在新場景上 F1 砍半，DINOv2 撐住。這個變體把 GBDT＋crop CNN 的混合
+    整個換成 DINOv2 特徵＋邏輯迴歸；門檻用訓練折內**場景分組**的折外機率挑。
+    """
+    from .dino import DinoClassifier, DinoEmbedder, classify_by_dino, collect_dino, oof_threshold
+
+    seg = _fit_segmenter_choice(root, train_indices)
+    counter = _fit_counter(root, train_indices, seg, seed=seed)
+    strip_eo = _fit_strip_counter(root, train_indices, seg, "EO", seed=seed)
+    base_fn = memoise_segment(
+        segment_counted_rows(seg, counter, {"EO": strip_eo}, refiner=None, tight=True)
+    )
+    members = [
+        _fit_refiner(root, train_indices, seg, seed=seed * 10 + k, segment_fn=base_fn)
+        for k in range(3)
+    ]
+    ref = EnsembleRefiner(members)
+    seg_fn = memoise_segment(
+        segment_counted_rows(seg, counter, {"EO": strip_eo}, ref, tight=True)
+    )
+    emb = DinoEmbedder()
+    clf = DinoClassifier()
+    th = {}
+    for m in ("EO", "IR"):
+        F, y, owner = collect_dino(root, train_indices, m, seg_fn, emb)
+        th[m], _ = oof_threshold(root, train_indices, F, y, owner, m, seed=seed)
+        clf.fit(F, y, m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_dino(emb, clf, th),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 def _count_rows_tightir_L3(root, train_indices, seed=0):
     """`count_rows_tight_L3`，但 **只有 IR 用旋轉框**，EO 維持軸對齊。
 
@@ -1574,6 +1620,7 @@ VARIANTS = {
     "count_e2e_L3": _count_e2e_L3,
     "count_rows_rel_e2eir_L3": _count_rows_rel_e2eir_L3,
     "count_rows_rel_e2e_L3": _count_rows_rel_e2e_L3,
+    "count_rows_tight_dino_L3": _count_rows_tight_dino_L3,
     "count_rows_tightir_L3": _count_rows_tightir_L3,
     "count_rows_tight_L3": _count_rows_tight_L3,
     "count_rows_locref_L3": _count_rows_locref_L3,
