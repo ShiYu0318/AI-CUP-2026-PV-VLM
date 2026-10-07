@@ -137,6 +137,15 @@ def main():
     if args.variant is None:
         args.variant = production_variant()
 
+    # ⚠️ 在**開始時**記下 commit：一份提交要跑將近一小時，
+    #    結束時的 HEAD 可能已經不是產生它的那份程式碼。
+    try:
+        import submissions as _subs
+
+        start_commit = _subs.git_head()
+    except Exception:  # noqa: BLE001
+        _subs, start_commit = None, ""
+
     if args.check:
         print(f"  ✓ 提交會用的變體：{args.variant}"
               f"（{'來自 gate state' if os.path.exists(STATE_PATH) else '後備值'}）")
@@ -206,6 +215,14 @@ def main():
         )
         if key_src is None:
             print("  ⚠️ 比對的是**由資料夾推得**的 key 清單，不是官方 test_images.csv")
+        if r.returncode == 0 and _subs is not None:
+            # ⚠️ 登記失敗**絕不能**讓提交失敗——提交檔此時已經寫好了
+            try:
+                rid = _subs.record(args.out, args.variant, start_commit)
+                print(f"\n已登記為 {rid}。上傳後用這行補上 LB 分數：\n"
+                      f"  .venv/bin/python scripts/submissions.py lb {rid} <分數>")
+            except Exception as e:  # noqa: BLE001
+                print(f"\n⚠️ 提交紀錄登記失敗（提交檔本身沒問題）：{e}")
         sys.exit(r.returncode)
     print("\n⚠️ 找不到 make_submission.py，跳過官方格式檢查。送出前務必自己跑一次。")
 

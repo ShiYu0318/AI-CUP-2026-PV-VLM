@@ -1,0 +1,178 @@
+"""提交紀錄：每份提交檔的出處、CV 分數、以及上傳後的公開 LB 分數。
+
+    .venv/bin/python scripts/submissions.py show
+    .venv/bin/python scripts/submissions.py add submissions/x.json --variant count_rows_tight_L3
+    .venv/bin/python scripts/submissions.py lb S001 0.6123 --note "第一次上傳"
+
+為什麼要記（RESULTS.md §15.5）
+------------------------------
+1. **公開 LB 是第一個來自官方評分的數字。** gate 用的是 TIoU 的**重建**值
+   （官方評分程式至今未公布），每份提交同時有 CV 與 LB，累積幾筆就能看出
+   兩把尺的排序是否一致、偏移多少、重建是否在某處偏離官方。
+2. **Private 只看最後一次有效提交**——要知道哪份是何時送的。
+3. **可重現**：commit ＋ 變體 ＋ 檔案雜湊，日後能原樣重產。
+
+⚠️ 公開 LB 通常只用部分測試集，雜訊比 CV 大。
+   **LB 是校準尺的訊號，不是選模型的依據**——不要用 LB 選門檻或決勝負。
+
+紀錄存在 `docs/submissions.csv`（與實驗帳本一樣只留本機，不進 repo）。
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+
+LOG = os.path.join("docs", "submissions.csv")
+FIELDS = ["id", "created_at", "file", "sha256_8", "variant", "git_commit",
+          "gate_version", "cv_score", "n_images", "n_objects", "n_anomaly",
+          "submitted_at", "public_lb", "note"]
+
+
+def _rows():
+    if not os.path.exists(LOG):
+        return []
+    with open(LOG, encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def _save(rows):
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    with open(LOG, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+
+
+def git_head():
+    try:
+        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
+def cv_of(variant):
+    """gate 存的 CV 分數（整族平均 0.7·TIoU + 0.3·代理文字分）與它的尺。"""
+    p = os.path.join("cache", f"eval_{variant}.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        return f"{d['family_mean_total']:.4f}", d.get("gate_version", "")
+    except (OSError, ValueError, KeyError):
+        return "", ""
+
+
+def record(path, variant, commit=None, note=""):
+    """登記一份提交檔，回傳它的 id。同一個檔案內容不重複登記。"""
+    with open(path, "rb") as f:
+        raw = f.read()
+    sha = hashlib.sha256(raw).hexdigest()[:8]
+    rows = _rows()
+    for r in rows:
+        if r["sha256_8"] == sha:
+            return r["id"]
+    sub = json.loads(raw)
+    n_obj = sum(len(v) for v in sub.values())
+    n_an = sum(1 for v in sub.values() for o in v if o.get("label") in ("hotspot", "crack"))
+    cv, gv = cv_of(variant)
+    rid = f"S{len(rows) + 1:03d}"
+    rows.append({
+        "id": rid, "created_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "file": path, "sha256_8": sha, "variant": variant,
+        "git_commit": commit or git_head(), "gate_version": gv, "cv_score": cv,
+        "n_images": len(sub), "n_objects": n_obj, "n_anomaly": n_an,
+        "submitted_at": "", "public_lb": "", "note": note,
+    })
+    _save(rows)
+    return rid
+
+
+def set_lb(rid, score, note="", when=None):
+    rows = _rows()
+    for r in rows:
+        if r["id"] == rid:
+            r["public_lb"] = f"{float(score):.4f}"
+            r["submitted_at"] = when or datetime.now().strftime("%Y-%m-%d %H:%M")
+            if note:
+                r["note"] = (r["note"] + "；" if r["note"] else "") + note
+            _save(rows)
+            return r
+    sys.exit(f"找不到 {rid}")
+
+
+def _spearman(a, b):
+    def rank(x):
+        o = sorted(range(len(x)), key=lambda i: x[i])
+        r = [0.0] * len(x)
+        for k, i in enumerate(o):
+            r[i] = float(k)
+        return r
+    ra, rb = rank(a), rank(b)
+    n = len(a)
+    ma, mb = sum(ra) / n, sum(rb) / n
+    cov = sum((x - ma) * (y - mb) for x, y in zip(ra, rb))
+    va = sum((x - ma) ** 2 for x in ra) ** 0.5
+    vb = sum((y - mb) ** 2 for y in rb) ** 0.5
+    return cov / (va * vb) if va and vb else float("nan")
+
+
+def show():
+    rows = _rows()
+    if not rows:
+        print("還沒有任何提交紀錄")
+        return
+    print(f"{'id':5s} {'建立':16s} {'變體':26s} {'CV':>7s} {'LB':>7s} {'送出':16s} "
+          f"{'異常':>5s} {'commit':8s} 檔案")
+    for r in rows:
+        print(f"{r['id']:5s} {r['created_at']:16s} {r['variant']:26s} {r['cv_score']:>7s} "
+              f"{r['public_lb'] or '—':>7s} {r['submitted_at'] or '未送':16s} "
+              f"{r['n_anomaly']:>5s} {r['git_commit']:8s} {os.path.basename(r['file'])}")
+    scored = [r for r in rows if r["public_lb"] and r["cv_score"]]
+    if scored:
+        cv = [float(r["cv_score"]) for r in scored]
+        lb = [float(r["public_lb"]) for r in scored]
+        off = sum(b - a for a, b in zip(cv, lb)) / len(cv)
+        print(f"\n已有 LB 的 {len(scored)} 份：LB − CV 平均偏移 {off:+.4f}")
+        if len(scored) >= 3:
+            print(f"CV 與 LB 的排序相關（Spearman）= {_spearman(cv, lb):+.3f}"
+                  "（+1 = 我們的尺與官方排序一致）")
+        last = max(scored, key=lambda r: r["submitted_at"])
+        best_cv = max(scored, key=lambda r: float(r["cv_score"]))
+        print(f"\n最後一次送出：{last['id']}（{last['variant']}）"
+              "——⚠️ Private 看的是**最後一次有效提交**")
+        if last["id"] != best_cv["id"]:
+            print(f"   提醒：CV 最好的是 {best_cv['id']}（{best_cv['variant']}），不是最後送的那份")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    a = sp.add_parser("add")
+    a.add_argument("file")
+    a.add_argument("--variant", required=True)
+    a.add_argument("--commit", default=None, help="產生時的 commit（預設取目前 HEAD）")
+    a.add_argument("--note", default="")
+    b = sp.add_parser("lb", help="登記公開 LB 分數（上傳後由你提供）")
+    b.add_argument("id")
+    b.add_argument("score", type=float)
+    b.add_argument("--note", default="")
+    b.add_argument("--when", default=None, help="送出時間，預設現在")
+    sp.add_parser("show")
+    args = ap.parse_args()
+    if args.cmd == "add":
+        print(record(args.file, args.variant, args.commit, args.note))
+    elif args.cmd == "lb":
+        r = set_lb(args.id, args.score, args.note, args.when)
+        print(f"{r['id']} {r['variant']}：CV {r['cv_score']} → LB {r['public_lb']}")
+    else:
+        show()
+
+
+if __name__ == "__main__":
+    main()
