@@ -128,6 +128,7 @@ def main():
                          "`pvvlm.dataset` 會自己再接 `train/`")
     ap.add_argument("--variant", default=None, choices=sorted(VARIANTS),
                     help="預設 = gate 認定的 production（cache/loop_state.json）")
+    ap.add_argument("--note", default="", help="寫進提交紀錄的備註")
     ap.add_argument("--out", default=None,
                     help="預設先寫成 submissions/_pending_*.json，登記時自動改名為編號 sNNN.json"
                          "（AIdea 有未公開的檔名規則，長檔名會被拒收，見 RESULTS.md §15.9）")
@@ -235,6 +236,8 @@ def main():
                     total_min=(_time.perf_counter() - t_start) / 60,
                     format_check=f"✓（{len(sub)}/{len(keys)}）",
                     key_source="官方 test_images.csv" if key_src else "由資料夾推得（官方未附 test_images.csv）",
+                    # ⚠️ 讀的是哪一份測試資料也是出處：正規化過的與原始的會給出不同的提交檔
+                    note=(f"測試資料：{args.test_dir}。" + args.note).strip(),
                 )
                 print(f"\n要上傳的檔案：{_subs.id_filename(rid)}")
                 print(f"已登記為 {rid}。上傳後用這行補上 LB 分數：\n"
