@@ -83,8 +83,9 @@ FIELDS = [
     "train_min", "infer_min", "total_min", "cache_hit", "cache_key",
     # 檢查與環境
     "format_check", "key_source", "env",
-    # 上傳
-    "submitted_at", "public_lb", "note",
+    # 上傳（官方 LB 的拆解：總分、TIoU、文字、各類 TIoU、排名）
+    "submitted_at", "public_lb", "lb_tiou", "lb_text", "lb_crack", "lb_hotspot", "lb_panel",
+    "lb_rank", "note",
 ]
 
 
@@ -160,6 +161,9 @@ def render(rows=None):
               f"- **輸出**：{g('n_images')} 張影像（空 {g('n_empty_images')}）、{g('n_objects')} 個物件"
               f"（EO {g('n_eo_objects')}／IR {g('n_ir_objects')}）、異常 {g('n_anomaly')}"
               f"（crack {g('n_crack')}／hotspot {g('n_hotspot')}）、{g('file_mb')} MB",
+              f"- **公開 LB**：{g('public_lb')}（排名 {g('lb_rank')}）｜F1_TIoU {g('lb_tiou')}、"
+              f"F1_TEXT {g('lb_text')}｜crack {g('lb_crack')}、hotspot {g('lb_hotspot')}、"
+              f"solar_panel {g('lb_panel')}（CV 對照：{g('cv_crack_f')} / {g('cv_hotspot_f')} / {g('cv_panel_f')}）",
               f"- **耗時**：訓練 {g('train_min')} 分、推論 {g('infer_min')} 分、總計 {g('total_min')} 分"
               f"｜模型快取 {g('cache_hit')}（{g('cache_key')}）",
               f"- **重現**：commit `{g('git_commit')}`（工作區 {g('git_dirty')}）、"
@@ -336,11 +340,18 @@ def record(path, variant, commit=None, note="", created_at=None, cv_gate=None, *
     return rid
 
 
-def set_lb(rid, score, note="", when=None):
+def set_lb(rid, score, note="", when=None, **parts):
+    """登記 LB 分數。`parts` 可帶官方拆解：tiou / text / crack / hotspot / panel / rank。
+
+    ⚠️ 拆解比總分有用得多：各類別的官方 TIoU 是校準我們重建那把尺最直接的資料。
+    """
     rows = _rows()
     for r in rows:
         if r["id"] == rid:
-            r["public_lb"] = f"{float(score):.4f}"
+            for k, v in parts.items():
+                if v is not None:
+                    r[f"lb_{k}"] = v if k == "rank" else f"{float(v):.5f}"
+            r["public_lb"] = f"{float(score):.7f}"
             r["submitted_at"] = when or datetime.now().strftime("%Y-%m-%d %H:%M")
             if note:
                 r["note"] = (r["note"] + "；" if r["note"] else "") + note
@@ -409,13 +420,17 @@ def main():
     b.add_argument("score", type=float)
     b.add_argument("--note", default="")
     b.add_argument("--when", default=None, help="送出時間，預設現在")
+    for k in ("tiou", "text", "crack", "hotspot", "panel"):
+        b.add_argument(f"--{k}", type=float, default=None, help=f"官方拆解：{k}")
+    b.add_argument("--rank", default=None, help="排名，例如 54/56")
     sp.add_parser("show")
     sp.add_parser("render", help="重新產生 docs/SUBMISSIONS.md")
     args = ap.parse_args()
     if args.cmd == "add":
         print(record(args.file, args.variant, args.commit, args.note))
     elif args.cmd == "lb":
-        r = set_lb(args.id, args.score, args.note, args.when)
+        r = set_lb(args.id, args.score, args.note, args.when, tiou=args.tiou, text=args.text,
+                   crack=args.crack, hotspot=args.hotspot, panel=args.panel, rank=args.rank)
         print(f"{r['id']} {r['variant']}：CV {r['cv_score']} → LB {r['public_lb']}")
     elif args.cmd == "render":
         render()
