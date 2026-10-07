@@ -29,6 +29,9 @@ import sys
 from datetime import datetime
 
 LOG = os.path.join("docs", "submissions.csv")
+#: 給人看的版本，**由 LOG 自動產生**，不要手改（手改會在下一次登記時被覆寫）。
+#: ⚠️ 刻意只留一份事實來源（CSV）：兩份手動維護的紀錄一定會漂移。
+DOC = os.path.join("docs", "SUBMISSIONS.md")
 #: 變體 → **絕對**的方法描述（完整元件鏈，不依賴「現行 production 是誰」）。
 #:
 #: ⚠️ 為什麼不直接用變體的 docstring：那些都寫成「現行 production，但……」
@@ -84,6 +87,66 @@ def _save(rows):
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
         w.writerows(rows)
+    render(rows)
+
+
+def _stats(rows):
+    """(已有 LB 的列, LB−CV 平均偏移, Spearman 或 None, 最後送出的列, CV 最好的列)"""
+    scored = [r for r in rows if r.get("public_lb") and r.get("cv_score")]
+    if not scored:
+        return scored, None, None, None, None
+    cv = [float(r["cv_score"]) for r in scored]
+    lb = [float(r["public_lb"]) for r in scored]
+    off = sum(b - a for a, b in zip(cv, lb)) / len(cv)
+    rho = _spearman(cv, lb) if len(scored) >= 3 else None
+    last = max(scored, key=lambda r: r["submitted_at"])
+    best = max(scored, key=lambda r: float(r["cv_score"]))
+    return scored, off, rho, last, best
+
+
+def render(rows=None):
+    """把 CSV 渲染成 `docs/SUBMISSIONS.md`（給人讀的版本）。"""
+    rows = _rows() if rows is None else rows
+    scored, off, rho, last, best = _stats(rows)
+    L = ["# 提交紀錄", "",
+         "> ⚠️ 本檔由 `scripts/submissions.py` **自動產生**，不要手改——"
+         "下一次登記時會被覆寫。事實來源是 `docs/submissions.csv`。", ""]
+    L += ["## 摘要", ""]
+    if scored:
+        best_lb = max(scored, key=lambda r: float(r["public_lb"]))
+        L += [f"- 已上傳並有 LB 分數：**{len(scored)}** 份（共登記 {len(rows)} 份）",
+              f"- 公開 LB 最高：**{best_lb['public_lb']}**（{best_lb['id']}、`{best_lb['variant']}`）",
+              f"- LB − CV 平均偏移：**{off:+.4f}**（我們的重建尺與官方尺差多少）"]
+        if rho is not None:
+            L.append(f"- CV 與 LB 的排序相關（Spearman）：**{rho:+.3f}**"
+                     "（+1 ＝ 我們的 gate 排出的順序官方也同意）")
+        L.append(f"- 最後一次送出：**{last['id']}**（`{last['variant']}`）"
+                 "——⚠️ **Private 看的是最後一次有效提交**")
+        if last["id"] != best["id"]:
+            L.append(f"  - 提醒：CV 最好的是 {best['id']}（`{best['variant']}`），不是最後送的那份")
+    else:
+        L.append(f"- 已登記 {len(rows)} 份，還沒有任何 LB 分數")
+    L += ["", "## 總表", "",
+          "| id | 送出時間 | 公開 LB | CV（v3 尺） | 變體 | commit | 異常數 | 檔案 |",
+          "|---|---|---:|---:|---|---|---:|---|"]
+    for r in rows:
+        L.append(f"| {r['id']} | {r['submitted_at'] or '未送'} | {r['public_lb'] or '—'} | "
+                 f"{r['cv_score'] or '—'} | `{r['variant']}` | `{r['git_commit']}` | "
+                 f"{r['n_anomaly']} | `{r['file']}` |")
+    L += ["", "## 各份的方法", ""]
+    for r in rows:
+        L += [f"### {r['id']} — `{r['variant']}`", ""]
+        for part in (r.get("method") or "（未記錄）").split("｜"):
+            L.append(f"- {part}")
+        L += ["", f"檔案 `{r['file']}`（sha256 前 8 碼 `{r['sha256_8']}`）、"
+              f"{r['n_images']} 張影像、{r['n_objects']} 個物件、其中異常 {r['n_anomaly']}；"
+              f"產生於 {r['created_at']}、commit `{r['git_commit']}`、尺 `{r['gate_version'] or '—'}`。"]
+        if r.get("note"):
+            L.append(f"備註：{r['note']}")
+        L.append("")
+    os.makedirs(os.path.dirname(DOC), exist_ok=True)
+    with open(DOC, "w", encoding="utf-8") as f:
+        f.write("\n".join(L))
 
 
 def git_head():
@@ -204,12 +267,16 @@ def main():
     b.add_argument("--note", default="")
     b.add_argument("--when", default=None, help="送出時間，預設現在")
     sp.add_parser("show")
+    sp.add_parser("render", help="重新產生 docs/SUBMISSIONS.md")
     args = ap.parse_args()
     if args.cmd == "add":
         print(record(args.file, args.variant, args.commit, args.note))
     elif args.cmd == "lb":
         r = set_lb(args.id, args.score, args.note, args.when)
         print(f"{r['id']} {r['variant']}：CV {r['cv_score']} → LB {r['public_lb']}")
+    elif args.cmd == "render":
+        render()
+        print(f"已產生 {DOC}")
     else:
         show()
 
