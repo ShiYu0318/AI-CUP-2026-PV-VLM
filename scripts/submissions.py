@@ -89,6 +89,38 @@ FIELDS = [
 ]
 
 
+SUB_DIR = "submissions"
+
+
+def id_filename(rid):
+    """編號 → 提交檔名，例如 S003 → submissions/s003.json。
+
+    ⚠️ 為什麼用編號當檔名（2026-10-07）：AIdea 拒收了 `2_count_rows_rel_e2eir_L3.json`
+       （「上傳檔案不合規則」），同樣內容改名 `s002.json` 就被接受；
+       `1_count_rows_tight_L3.json` 也被接受。伺服器有**未公開的檔名規則**
+       （長度或字元）。短的編號檔名避開它，方法與分數則記在提交紀錄裡。
+    """
+    return os.path.join(SUB_DIR, f"{rid.lower()}.json")
+
+
+class _Lock:
+    """紀錄檔的讀–改–寫要上鎖：平行產生的提交可能同時取號，沒鎖會撞號。"""
+
+    def __enter__(self):
+        import fcntl
+
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        self.f = open(LOG + ".lock", "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        import fcntl
+
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
 def _rows():
     if not os.path.exists(LOG):
         return []
@@ -119,61 +151,71 @@ def _stats(rows):
     return scored, off, rho, last, best
 
 
+#: 總表用的方法簡述（只寫與其他提交的**差異**；完整方法在各編號的段落）
+METHOD_SHORT = {
+    "count_rows_tight_L3": "旋轉框（minAreaRect）",
+    "count_rows_tightir_L3": "僅 IR 旋轉框",
+    "count_rows_rel_e2eir_L3": "軸對齊框＋IR 端到端門檻",
+    "count_rows_rel_L3": "軸對齊框",
+    "count_match_L3": "無逐列切格、單通道 CNN",
+    "classic_L3": "古典切分、無分類器",
+}
+
+
 def render(rows=None):
-    """把 CSV 渲染成 `docs/SUBMISSIONS.md`（給人讀的版本）。"""
+    """把 CSV 渲染成 `docs/SUBMISSIONS.md`——**以編號為主**：編號、方法、分數。"""
     rows = _rows() if rows is None else rows
     scored, off, rho, last, best = _stats(rows)
+    g = lambda r, k: r.get(k) or "—"  # noqa: E731
     L = ["# 提交紀錄", "",
-         "> ⚠️ 本檔由 `scripts/submissions.py` **自動產生**，不要手改——"
-         "下一次登記時會被覆寫。事實來源是 `docs/submissions.csv`。", ""]
-    L += ["## 摘要", ""]
+         "> ⚠️ 本檔由 `scripts/submissions.py` **自動產生**，不要手改。"
+         "事實來源是 `docs/submissions.csv`。", ""]
+
+    L += ["## 總表", "",
+          "| 編號 | 檔名 | 上傳時間 | **LB 總分** | 排名 | crack | hotspot | solar_panel | 文字 | CV | 方法 |",
+          "|---|---|---|---:|---|---:|---:|---:|---:|---:|---|"]
+    for r in rows:
+        L.append(f"| **{r['id']}** | `{os.path.basename(r['file'])}` | {g(r, 'submitted_at')} | "
+                 f"**{g(r, 'public_lb')}** | {g(r, 'lb_rank')} | {g(r, 'lb_crack')} | "
+                 f"{g(r, 'lb_hotspot')} | {g(r, 'lb_panel')} | {g(r, 'lb_text')} | "
+                 f"{g(r, 'cv_score')} | {METHOD_SHORT.get(r['variant'], r['variant'])} |")
+
+    L += ["", "## 摘要", ""]
     if scored:
         best_lb = max(scored, key=lambda r: float(r["public_lb"]))
-        L += [f"- 已上傳並有 LB 分數：**{len(scored)}** 份（共登記 {len(rows)} 份）",
-              f"- 公開 LB 最高：**{best_lb['public_lb']}**（{best_lb['id']}、`{best_lb['variant']}`）",
-              f"- LB − CV 平均偏移：**{off:+.4f}**（我們的重建尺與官方尺差多少）"]
+        L += [f"- 已上傳 **{len(scored)}** 份；LB 最高 **{best_lb['public_lb']}**（{best_lb['id']}）",
+              f"- LB − CV 平均偏移 **{off:+.4f}**（CV 是我們重建的尺）"]
         if rho is not None:
-            L.append(f"- CV 與 LB 的排序相關（Spearman）：**{rho:+.3f}**"
-                     "（+1 ＝ 我們的 gate 排出的順序官方也同意）")
-        L.append(f"- 最後一次送出：**{last['id']}**（`{last['variant']}`）"
-                 "——⚠️ **Private 看的是最後一次有效提交**")
+            L.append(f"- CV 與 LB 的排序相關 **{rho:+.3f}**（+1 ＝ 兩把尺排序一致）")
+        L.append(f"- 最後一次送出：**{last['id']}**——⚠️ Private 看的是**最後一次有效提交**")
         if last["id"] != best["id"]:
-            L.append(f"  - 提醒：CV 最好的是 {best['id']}（`{best['variant']}`），不是最後送的那份")
+            L.append(f"  - 提醒：CV 最好的是 {best['id']}，不是最後送的那份")
     else:
-        L.append(f"- 已登記 {len(rows)} 份，還沒有任何 LB 分數")
-    L += ["", "## 總表", "",
-          "| id | 送出時間 | 公開 LB | CV（v3 尺） | 變體 | commit | 異常數 | 檔案 |",
-          "|---|---|---:|---:|---|---|---:|---|"]
+        L.append(f"- 已登記 {len(rows)} 份，還沒有 LB 分數")
+
+    L += ["", "## 各編號", ""]
     for r in rows:
-        L.append(f"| {r['id']} | {r['submitted_at'] or '未送'} | {r['public_lb'] or '—'} | "
-                 f"{r['cv_score'] or '—'} | `{r['variant']}` | `{r['git_commit']}` | "
-                 f"{r['n_anomaly']} | `{r['file']}` |")
-    L += ["", "## 各份的方法", ""]
-    for r in rows:
-        L += [f"### {r['id']} — `{r['variant']}`", ""]
+        L += [f"### {r['id']} — `{os.path.basename(r['file'])}`", "",
+              f"變體 `{r['variant']}`，產生於 {r['created_at']}", "", "**方法**", ""]
         for part in (r.get("method") or "（未記錄）").split("｜"):
             L.append(f"- {part}")
-        g = lambda k: r.get(k) or "—"  # noqa: E731
-        L += ["",
-              f"- **CV**：整族 {g('cv_score')}、F1_TIoU {g('cv_f1_tiou')}、"
-              f"折間 std {g('cv_fold_std')}｜crack {g('cv_crack_f')}、hotspot {g('cv_hotspot_f')}、"
-              f"solar_panel {g('cv_panel_f')}（{g('cv_source')}）",
-              f"- **輸出**：{g('n_images')} 張影像（空 {g('n_empty_images')}）、{g('n_objects')} 個物件"
-              f"（EO {g('n_eo_objects')}／IR {g('n_ir_objects')}）、異常 {g('n_anomaly')}"
-              f"（crack {g('n_crack')}／hotspot {g('n_hotspot')}）、{g('file_mb')} MB",
-              f"- **公開 LB**：{g('public_lb')}（排名 {g('lb_rank')}）｜F1_TIoU {g('lb_tiou')}、"
-              f"F1_TEXT {g('lb_text')}｜crack {g('lb_crack')}、hotspot {g('lb_hotspot')}、"
-              f"solar_panel {g('lb_panel')}（CV 對照：{g('cv_crack_f')} / {g('cv_hotspot_f')} / {g('cv_panel_f')}）",
-              f"- **耗時**：訓練 {g('train_min')} 分、推論 {g('infer_min')} 分、總計 {g('total_min')} 分"
-              f"｜模型快取 {g('cache_hit')}（{g('cache_key')}）",
-              f"- **重現**：commit `{g('git_commit')}`（工作區 {g('git_dirty')}）、"
-              f"資料指紋 `{g('data_fingerprint')}`、檔案 sha256 `{g('sha256_8')}`、"
-              f"尺 `{g('gate_version')}`",
-              f"- **環境**：{g('env')}",
-              f"- **檢查**：官方格式 {g('format_check')}、key 來源 {g('key_source')}",
-              f"- 檔案 `{r['file']}`，產生於 {r['created_at']}"]
+        L += ["", "**分數**", "",
+              f"- 公開 LB：**{g(r, 'public_lb')}**（排名 {g(r, 'lb_rank')}、上傳 {g(r, 'submitted_at')}）"
+              f"｜F1_TIoU {g(r, 'lb_tiou')}、F1_TEXT {g(r, 'lb_text')}"
+              f"｜crack {g(r, 'lb_crack')}、hotspot {g(r, 'lb_hotspot')}、solar_panel {g(r, 'lb_panel')}",
+              f"- CV（`{g(r, 'gate_version')}`）：整族 {g(r, 'cv_score')}、F1_TIoU {g(r, 'cv_f1_tiou')}"
+              f"｜crack {g(r, 'cv_crack_f')}、hotspot {g(r, 'cv_hotspot_f')}、solar_panel {g(r, 'cv_panel_f')}"
+              f"（{g(r, 'cv_source')}）",
+              "", "**輸出與出處**", "",
+              f"- {g(r, 'n_images')} 張影像、{g(r, 'n_objects')} 個物件（EO {g(r, 'n_eo_objects')}"
+              f"／IR {g(r, 'n_ir_objects')}）、異常 {g(r, 'n_anomaly')}"
+              f"（crack {g(r, 'n_crack')}／hotspot {g(r, 'n_hotspot')}）、{g(r, 'file_mb')} MB",
+              f"- commit `{g(r, 'git_commit')}`（工作區 {g(r, 'git_dirty')}）、"
+              f"資料指紋 `{g(r, 'data_fingerprint')}`、檔案 sha256 `{g(r, 'sha256_8')}`",
+              f"- 耗時：訓練 {g(r, 'train_min')} 分、推論 {g(r, 'infer_min')} 分、總計 {g(r, 'total_min')} 分",
+              f"- 環境：{g(r, 'env')}｜官方格式檢查 {g(r, 'format_check')}｜key 來源 {g(r, 'key_source')}"]
         if r.get("note"):
-            L.append(f"備註：{r['note']}")
+            L += ["", f"**備註**：{r['note']}"]
         L.append("")
     os.makedirs(os.path.dirname(DOC), exist_ok=True)
     with open(DOC, "w", encoding="utf-8") as f:
@@ -308,7 +350,8 @@ def output_stats(sub, raw_bytes):
     }
 
 
-def record(path, variant, commit=None, note="", created_at=None, cv_gate=None, **extra):
+def record(path, variant, commit=None, note="", created_at=None, cv_gate=None, rename=True,
+           **extra):
     """登記一份提交檔，回傳它的 id。同一個檔案內容不重複登記。
 
     `extra` 可帶：train_min / infer_min / total_min / cache_hit / cache_key /
@@ -317,12 +360,24 @@ def record(path, variant, commit=None, note="", created_at=None, cv_gate=None, *
     with open(path, "rb") as f:
         raw = f.read()
     sha = hashlib.sha256(raw).hexdigest()[:8]
-    rows = _rows()
-    for r in rows:
-        if r["sha256_8"] == sha:
-            return r["id"]
-    sub = json.loads(raw)
-    rid = f"S{len(rows) + 1:03d}"
+    with _Lock():
+        rows = _rows()
+        for r in rows:
+            if r["sha256_8"] == sha:
+                return r["id"]
+        sub = json.loads(raw)
+        rid = f"S{len(rows) + 1:03d}"
+        if rename:
+            dst = id_filename(rid)
+            if os.path.abspath(dst) != os.path.abspath(path):
+                os.makedirs(SUB_DIR, exist_ok=True)
+                os.replace(path, dst)
+            path = dst
+        return _append(rows, rid, path, sha, sub, raw, variant, commit, note, created_at,
+                       cv_gate, extra)
+
+
+def _append(rows, rid, path, sha, sub, raw, variant, commit, note, created_at, cv_gate, extra):
     row = {k: "" for k in FIELDS}
     row.update({
         "id": rid, "created_at": created_at or datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -345,6 +400,11 @@ def set_lb(rid, score, note="", when=None, **parts):
 
     ⚠️ 拆解比總分有用得多：各類別的官方 TIoU 是校準我們重建那把尺最直接的資料。
     """
+    with _Lock():
+        return _set_lb(rid, score, note, when, parts)
+
+
+def _set_lb(rid, score, note, when, parts):
     rows = _rows()
     for r in rows:
         if r["id"] == rid:

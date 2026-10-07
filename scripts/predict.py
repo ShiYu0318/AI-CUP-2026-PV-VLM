@@ -128,7 +128,9 @@ def main():
                          "`pvvlm.dataset` 會自己再接 `train/`")
     ap.add_argument("--variant", default=None, choices=sorted(VARIANTS),
                     help="預設 = gate 認定的 production（cache/loop_state.json）")
-    ap.add_argument("--out", default="submission.json")
+    ap.add_argument("--out", default=None,
+                    help="預設先寫成 submissions/_pending_*.json，登記時自動改名為編號 sNNN.json"
+                         "（AIdea 有未公開的檔名規則，長檔名會被拒收，見 RESULTS.md §15.9）")
     args = ap.parse_args()
 
     # ⚠️ 環境變數擋 BLAS/OpenMP，這一行擋 torch 與 OpenCV 的執行緒池。
@@ -143,8 +145,18 @@ def main():
         import submissions as _subs
 
         start_commit = _subs.git_head()
-    except Exception:  # noqa: BLE001
-        _subs, start_commit = None, ""
+        start_dirty = _subs.git_dirty()
+    except Exception as e:  # noqa: BLE001
+        # ⚠️ 不能默默關掉登記：2026-10-07 `submissions.py` 被我改壞（函式被誤刪），
+        #    這裡吞掉例外，結果提交檔照樣產生、卻既沒登記也沒改名，沒有任何訊息。
+        print(f"⚠️⚠️ 提交紀錄模組載入失敗，這次不會登記也不會改名為編號：{e!r}", file=sys.stderr)
+        _subs, start_commit, start_dirty = None, "", ""
+    import time as _time
+
+    t_start = _time.perf_counter()
+    if args.out is None:
+        os.makedirs("submissions", exist_ok=True)
+        args.out = os.path.join("submissions", f"_pending_{args.variant}_{os.getpid()}.json")
 
     if args.check:
         print(f"  ✓ 提交會用的變體：{args.variant}"
@@ -218,8 +230,14 @@ def main():
         if r.returncode == 0 and _subs is not None:
             # ⚠️ 登記失敗**絕不能**讓提交失敗——提交檔此時已經寫好了
             try:
-                rid = _subs.record(args.out, args.variant, start_commit)
-                print(f"\n已登記為 {rid}。上傳後用這行補上 LB 分數：\n"
+                rid = _subs.record(
+                    args.out, args.variant, start_commit, git_dirty=start_dirty,
+                    total_min=(_time.perf_counter() - t_start) / 60,
+                    format_check=f"✓（{len(sub)}/{len(keys)}）",
+                    key_source="官方 test_images.csv" if key_src else "由資料夾推得（官方未附 test_images.csv）",
+                )
+                print(f"\n要上傳的檔案：{_subs.id_filename(rid)}")
+                print(f"已登記為 {rid}。上傳後用這行補上 LB 分數：\n"
                       f"  .venv/bin/python scripts/submissions.py lb {rid} <分數>")
             except Exception as e:  # noqa: BLE001
                 print(f"\n⚠️ 提交紀錄登記失敗（提交檔本身沒問題）：{e}")
