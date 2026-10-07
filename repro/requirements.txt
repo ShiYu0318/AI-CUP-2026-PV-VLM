@@ -1,0 +1,23 @@
+# 論文用的**最小、釘死**依賴清單（RESULTS.md §15.7）。
+#
+# ⚠️ 只列程式碼實際 import 的套件（以 AST 掃 src/、scripts/、tests/ 得出）＋
+#    transformers 計算 BERTScore 時的直接相依。不要用 `pip freeze` 的 172 項全量清單：
+#    舊的 .venv 開了 --system-site-packages，freeze 會混進其他專案留在
+#    ~/Library/Python/3.13 的套件（例如同時有 opencv-python 4.13 與 headless 5.0）。
+#
+# Python 3.13.15（macOS arm64）。安裝：
+#   python3.13 -m venv .venv-repro          # ⚠️ 不要加 --system-site-packages
+#   PIP_USER=0 .venv-repro/bin/pip install -r repro/requirements.txt
+#   PIP_USER=0 .venv-repro/bin/pip install -e . --no-deps
+numpy==2.4.4
+opencv-python==4.13.0.92
+torch==2.10.0
+scikit-learn==1.8.0
+scipy==1.17.1
+cloudpickle==3.1.2
+transformers==5.0.0
+tokenizers==0.22.2
+safetensors==0.7.0
+huggingface_hub==1.11.0
+regex==2026.1.15
+pytest==9.1.1

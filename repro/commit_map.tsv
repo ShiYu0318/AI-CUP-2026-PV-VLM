@@ -1,0 +1,92 @@
+# 2026-09-29 作者改名（士育→ShiYu）改寫了全部 commit 雜湊；內容（tree）不變。
+# 帳本（docs/RESULTS.md）引用的是左欄的舊雜湊，在遠端請查右欄。
+old	new	subject
+4ae776f	5659a57	feat: reference the infrared crop channel to neighbouring modules
+7d13c9e	4db7d58	feat: let the threshold sweep target any fold
+9976f6c	d90983f	feat: report per-fold class scores so fold variance cannot be mistaken for headroom
+efd541c	2fdfae7	feat: compare in-sample, out-of-fold and oracle threshold choices
+0a725f4	969d116	fix: keep calibration runs from overwriting the gate baseline files
+f005159	a4eb323	fix: set the gate floor from the paired-delta calibration
+47c6f4f	d468ca3	feat: calibrate the gate floor on paired deltas instead of absolute scores
+7f944b5	84e57bf	chore: name the hierarchical setting in the ceiling report header
+d58d2e8	74357b9	feat: let the ceiling diagnostic follow the hierarchical production segmentation
+13277a7	44d7a26	fix: pin threads in every measurement path and bump the gate version
+038e661	697767a	fix: pin thread counts so the same variant measures identically across runs
+8d941c3	cb56be9	feat: compare the visible-light predictions of two variants in one process
+5231d6c	0aae3fe	feat: test each pipeline component for run-to-run determinism
+b06a872	320cc46	feat: sweep the infrared threshold to bound what threshold tuning can give
+6e7a9ed	5a03865	feat: fit only the infrared threshold against the end-to-end metric
+908fb11	5d877f4	feat: fit the production thresholds against the end-to-end macro metric
+bb3f221	88d7907	feat: combine hierarchical row splitting with the relative brightness channel
+e3f1026	470ebce	feat: split each grid row independently on EO using a strip counter
+54e568d	c0e3f7b	feat: move row grouping into the package and check hierarchical counting
+0b497b5	0f28af2	feat: measure the upper bound of per-row grid counts
+2880c6c	3e263e5	feat: separate grid-model expressiveness from cut placement error
+71d5ccc	9c8a9a2	feat: check whether the counter ranks the right grid in its top candidates
+c1656a5	e428775	chore: group the fallback comparison by the stronger confidence signal
+1d5bfc9	e49b019	feat: add a single-pass variant and an audited way to rebaseline the gate
+6079fec	7722de7	feat: measure whether falling back to the classic segmenter helps on low-confidence images
+48d877d	020057d	fix: fit the blend threshold on explicitly aligned feature and crop pairs
+d6b0ec7	555130c	feat: report per-class recall, precision and F1 from the evaluator
+4e34e3a	6628950	fix: fail loudly when the feature and crop filters disagree on which boxes survive
+1bde0a2	956de47	feat: add diagnostics for marginal feature value and bad-segmentation detectability
+9224eff	c3b3461	docs: record that the out-of-fold locator removes the leak but gains nothing
+7cfc410	719d0ba	feat: generate the cross-modal locator from out-of-fold predictions
+ed3ac16	527cd4a	feat: allow audited manual adoption for correctness fixes that tie on score
+71781e8	1c5df91	fix: train the classifier on the boxes inference actually produces
+05145aa	313e2fe	fix: size the feature matrix from config so images without cracks keep their columns
+4b363cb	609f906	feat: give the IR classifier the distance to the nearest predicted EO crack
+54c9a5c	d0eda48	feat: track candidates blocked only by the macro/micro hedge
+f5c93bf	1f6fe30	feat: give the crop CNN a brightness-relative-to-image channel
+cb79386	0139456	fix: rotate grid targets only when the component is actually tilted
+c2b498a	cdb617c	docs: record the heredoc traps that produce silent empty logs
+f6e3b93	8c5bfb6	feat: estimate grid rotation from gradient orientation instead of a learned head
+f6f71aa	b6864db	feat: retry the end-to-end threshold now that the trade-off has changed
+59aea1e	ef1615c	fix: make the ceiling diagnostic default to the gate fold count
+9a59a75	e7489a3	feat: let the ceiling diagnostic run on the counted segmentation
+bed8516	ba1a620	feat: expose grid-counter confidence and drop retraction rows from the ranking
+732b9b3	440042e	feat: learn how many modules each component holds instead of estimating it
+e5a11d6	163b920	docs: describe the two learned components and why they came after the classical ones
+45b7378	ca78503	fix: let the ceiling diagnostic use the production segmentation
+e7d8b77	eda8d94	feat: add a seed-ensemble crop CNN classifier
+9ee8182	17064f6	feat: add a wider, longer-trained crop CNN variant
+f7464aa	85369cb	feat: stack the fitted blend weight on the current production pipeline
+4a5efcb	eb9e44e	feat: verify link liveness and keep dead references visible in the index
+793b387	f36ec7b	feat: add a script that indexes every paper and repo link cited in the docs
+062110b	2b3d6de	feat: fit the GBDT/CNN blend weight per modality on the training fold
+d851672	b79eeef	feat: combine the ensemble refiner with the blended classifier and record gate baselines
+570ad37	537683f	fix: run the official format checker with absolute paths and follow the gate production
+89bbf6f	711ee96	feat: blend a crop CNN classifier with the handcrafted-feature GBDT
+9ee2176	c9581d6	feat: add iterative and seed-ensemble corner refinement
+ed75a7b	0a95325	feat: make the neighbour feature flag per modality and add an IR-only variant
+96c3f99	fe9580c	feat: fit the classifier threshold on refined boxes against the end-to-end score
+6d53d70	2b28a88	feat: oversample anomaly proposals when training the corner refiner
+a4389fe	9a948dd	feat: add a GIoU term to the refiner loss so it matches the scoring function
+ae35f8d	84f1e6a	chore: record retractions as new ledger rows instead of rewriting history
+05b2bb3	4e7e5d7	feat: augment refiner training with jittered proposals and a wider network
+28e4d2c	8dceace	fix: judge per-protocol regressions against fold noise instead of zero tolerance
+0bfe4ea	dc1986a	feat: learn a corner-refinement CNN on top of the classical proposals
+2996a85	7e49eac	feat: add adaptive per-component thresholding and a ceiling diagnostic
+1795a93	5c3375e	feat: record the floor behind every gate decision and add a recheck command
+0a59c0c	66471e2	fix: raise the floor to the classifier-seed noise level and retract a false pass
+161031e	cf9b764	feat: add a ceiling diagnostic that splits the loss into segmentation and classification
+551dd93	20b3007	feat: calibrate the floor against classifier seeds, not just split seeds
+806600d	3d05a26	feat: search for a synthetic centroid sentence that beats the group medoid
+21074fb	b9d0468	fix: make the cross-modal feature flag per modality so feature widths match
+eea5d7e	32c6360	feat: pick the classifier threshold against the end-to-end macro score
+a5951d9	d19bfbe	feat: let the IR classifier see how many EO modules the model called cracked
+ce0c8f7	a975dd7	feat: add opt-in neighbour-relative module features behind a flag
+5352869	a89b83f	docs: describe the fitted segmenter choice and the two cross-modal shortcuts
+daab4c9	a298607	feat: add a script that scores a variant with real BERTScore
+d1a6dfe	ed63ac2	test: cover the splitting helpers and fit the degeneracy ratio on the training fold
+47f3cc9	1b24e09	feat: anchor EO segmentation on the paired IR module count when its own estimate degenerates
+41327b0	530a5f1	feat: fit the segmenter choice per modality and add gradient-peak splitting
+abe6786	df3f482	feat: add per-module anomaly classifier and report the composite score on one ruler
+54b4af3	97a4ab7	feat: split merged components by estimated module size instead of seam detection
+b8e3480	a343171	feat: fit the foreground threshold per modality on the training fold
+8d56be9	dced297	fix: guard the gate against comparing baselines measured on different data subsets
+1001c08	c3fb71a	feat: add end-to-end pipeline, protocol-family gate and unattended experiment loop
+2ca919c	7a0895c	feat: add zero-training classic-CV detector, reason bank and text scorers
+865b58b	db44db8	feat: reconstruct the TIoU localisation metric and expose a protocol family
+1bb52b3	8b14652	feat: add polygon geometry primitives with a tested convex-clip IoU
+0c9c9ed	b61b850	INIT

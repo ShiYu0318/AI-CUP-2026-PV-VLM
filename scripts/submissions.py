@@ -69,9 +69,23 @@ def method_of(variant):
         return ""
 
 
-FIELDS = ["id", "created_at", "file", "sha256_8", "variant", "method", "git_commit",
-          "gate_version", "cv_score", "n_images", "n_objects", "n_anomaly",
-          "submitted_at", "public_lb", "note"]
+FIELDS = [
+    # 身分與出處
+    "id", "created_at", "file", "sha256_8", "file_mb", "variant", "method", "git_commit",
+    "git_dirty", "data_fingerprint",
+    # CV（gate 的尺）
+    "gate_version", "cv_score", "cv_f1_tiou", "cv_fold_std", "cv_crack_f", "cv_hotspot_f",
+    "cv_panel_f", "cv_source",
+    # 輸出統計
+    "n_images", "n_empty_images", "n_objects", "n_eo_objects", "n_ir_objects",
+    "n_anomaly", "n_crack", "n_hotspot",
+    # 耗時
+    "train_min", "infer_min", "total_min", "cache_hit", "cache_key",
+    # 檢查與環境
+    "format_check", "key_source", "env",
+    # 上傳
+    "submitted_at", "public_lb", "note",
+]
 
 
 def _rows():
@@ -138,15 +152,51 @@ def render(rows=None):
         L += [f"### {r['id']} — `{r['variant']}`", ""]
         for part in (r.get("method") or "（未記錄）").split("｜"):
             L.append(f"- {part}")
-        L += ["", f"檔案 `{r['file']}`（sha256 前 8 碼 `{r['sha256_8']}`）、"
-              f"{r['n_images']} 張影像、{r['n_objects']} 個物件、其中異常 {r['n_anomaly']}；"
-              f"產生於 {r['created_at']}、commit `{r['git_commit']}`、尺 `{r['gate_version'] or '—'}`。"]
+        g = lambda k: r.get(k) or "—"  # noqa: E731
+        L += ["",
+              f"- **CV**：整族 {g('cv_score')}、F1_TIoU {g('cv_f1_tiou')}、"
+              f"折間 std {g('cv_fold_std')}｜crack {g('cv_crack_f')}、hotspot {g('cv_hotspot_f')}、"
+              f"solar_panel {g('cv_panel_f')}（{g('cv_source')}）",
+              f"- **輸出**：{g('n_images')} 張影像（空 {g('n_empty_images')}）、{g('n_objects')} 個物件"
+              f"（EO {g('n_eo_objects')}／IR {g('n_ir_objects')}）、異常 {g('n_anomaly')}"
+              f"（crack {g('n_crack')}／hotspot {g('n_hotspot')}）、{g('file_mb')} MB",
+              f"- **耗時**：訓練 {g('train_min')} 分、推論 {g('infer_min')} 分、總計 {g('total_min')} 分"
+              f"｜模型快取 {g('cache_hit')}（{g('cache_key')}）",
+              f"- **重現**：commit `{g('git_commit')}`（工作區 {g('git_dirty')}）、"
+              f"資料指紋 `{g('data_fingerprint')}`、檔案 sha256 `{g('sha256_8')}`、"
+              f"尺 `{g('gate_version')}`",
+              f"- **環境**：{g('env')}",
+              f"- **檢查**：官方格式 {g('format_check')}、key 來源 {g('key_source')}",
+              f"- 檔案 `{r['file']}`，產生於 {r['created_at']}"]
         if r.get("note"):
             L.append(f"備註：{r['note']}")
         L.append("")
     os.makedirs(os.path.dirname(DOC), exist_ok=True)
     with open(DOC, "w", encoding="utf-8") as f:
         f.write("\n".join(L))
+
+
+def data_fingerprint():
+    """`repro/data_manifest.json` 的整體指紋——證明用的是同一份資料。"""
+    try:
+        with open(os.path.join("repro", "data_manifest.json"), encoding="utf-8") as f:
+            return json.load(f)["all_sha256"][:16]
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def git_dirty():
+    """工作區裡 `src/`、`scripts/` 有沒有未提交的修改。
+
+    ⚠️ 有的話，記下的 commit **不能完整描述**實際跑的程式碼——
+       論文要能重現，就必須在乾淨的工作區上產生提交檔。
+    """
+    try:
+        out = subprocess.run(["git", "status", "--porcelain", "--", "src", "scripts"],
+                             capture_output=True, text=True, check=True).stdout
+        return "dirty" if out.strip() else "clean"
+    except (OSError, subprocess.CalledProcessError):
+        return ""
 
 
 def git_head():
@@ -157,19 +207,107 @@ def git_head():
         return ""
 
 
-def cv_of(variant):
-    """gate 存的 CV 分數（整族平均 0.7·TIoU + 0.3·代理文字分）與它的尺。"""
+def _current_gate():
+    try:
+        from pvvlm import experiment_log as xlog
+
+        return xlog.GATE_VERSION
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def cv_info(variant):
+    """這個變體在 gate 上的 CV 結果。
+
+    ⚠️ **只接受 gate 的正式評測**：`clf_seed == 0` 且屬於現行的尺。
+       `cache/eval_<variant>.json` 曾被換 seed 的校準覆寫（RESULTS.md §14.35），
+       2026-10-07 實查 `count_rows_rel_e2eir_L3` 的檔案仍是 **seed 3**（0.7205，
+       正式值是 0.7204）。直接讀的話，提交紀錄會**靜靜地填成另一個 seed 的結果**。
+       → 檔案不合格就退回 gate 歷史裡的正式分數，逐類欄位留空並註明，不硬填。
+    """
+    gate = _current_gate()
+    out = {"gate_version": gate, "cv_score": "", "cv_f1_tiou": "", "cv_fold_std": "",
+           "cv_crack_f": "", "cv_hotspot_f": "", "cv_panel_f": "", "cv_source": ""}
     p = os.path.join("cache", f"eval_{variant}.json")
     try:
         with open(p, encoding="utf-8") as f:
             d = json.load(f)
-        return f"{d['family_mean_total']:.4f}", d.get("gate_version", "")
-    except (OSError, ValueError, KeyError):
-        return "", ""
+    except (OSError, ValueError):
+        d = None
+    if d and d.get("clf_seed") == 0 and d.get("gate_version") == gate:
+        stds = list((d.get("per_protocol_std") or {}).values())
+        pc = d.get("per_class_protocol_a") or {}
+        out.update(
+            cv_score=f"{d['family_mean_total']:.4f}",
+            cv_f1_tiou=f"{d['family_mean_tiou']:.4f}",
+            cv_fold_std=f"{sum(stds) / len(stds):.4f}" if stds else "",
+            cv_crack_f=f"{pc['crack']['F']:.4f}" if "crack" in pc else "",
+            cv_hotspot_f=f"{pc['hotspot']['F']:.4f}" if "hotspot" in pc else "",
+            cv_panel_f=f"{pc['solar_panel']['F']:.4f}" if "solar_panel" in pc else "",
+            cv_source="gate 正式評測（clf_seed 0）",
+        )
+        return out
+    # 退回 gate 歷史：只有整族分數，沒有逐類
+    try:
+        with open(os.path.join("cache", "loop_state.json"), encoding="utf-8") as f:
+            hist = json.load(f).get("history", [])
+        hit = [h for h in hist if h.get("variant") == variant and h.get("score") is not None]
+        if hit:
+            out.update(cv_score=f"{hit[-1]['score']:.4f}",
+                       cv_source="gate 歷史分數（評測檔非正式 seed，逐類不可得）")
+            return out
+    except (OSError, ValueError):
+        pass
+    out["cv_source"] = "無 CV 紀錄"
+    return out
 
 
-def record(path, variant, commit=None, note=""):
-    """登記一份提交檔，回傳它的 id。同一個檔案內容不重複登記。"""
+def cv_of(variant):
+    """相容舊呼叫：(整族分數, 尺)。"""
+    i = cv_info(variant)
+    return i["cv_score"], i["gate_version"]
+
+
+def env_info():
+    import platform
+
+    try:
+        import torch
+
+        tv = torch.__version__
+    except ImportError:
+        tv = "none"
+    try:
+        from pvvlm import repro
+
+        th = repro.THREADS
+    except Exception:  # noqa: BLE001
+        th = "?"
+    return f"python {platform.python_version()}｜torch {tv}｜執行緒 {th}｜{platform.machine()}"
+
+
+def output_stats(sub, raw_bytes):
+    """提交檔本身的統計——兩份 LB 差很多時，第一個要看的就是輸出是否異常。"""
+    labs = [(k, o.get("label")) for k, v in sub.items() for o in v]
+    return {
+        "file_mb": f"{raw_bytes / 1e6:.2f}",
+        "n_images": len(sub),
+        "n_empty_images": sum(1 for v in sub.values() if not v),
+        "n_objects": len(labs),
+        "n_eo_objects": sum(1 for k, _ in labs if "/EO/" in k),
+        "n_ir_objects": sum(1 for k, _ in labs if "/IR/" in k),
+        "n_anomaly": sum(1 for _, l in labs if l in ("hotspot", "crack")),
+        "n_crack": sum(1 for _, l in labs if l == "crack"),
+        "n_hotspot": sum(1 for _, l in labs if l == "hotspot"),
+    }
+
+
+def record(path, variant, commit=None, note="", created_at=None, **extra):
+    """登記一份提交檔，回傳它的 id。同一個檔案內容不重複登記。
+
+    `extra` 可帶：train_min / infer_min / total_min / cache_hit / cache_key /
+    format_check / key_source。未知的鍵會被忽略（只收 FIELDS 裡有的）。
+    """
     with open(path, "rb") as f:
         raw = f.read()
     sha = hashlib.sha256(raw).hexdigest()[:8]
@@ -178,17 +316,20 @@ def record(path, variant, commit=None, note=""):
         if r["sha256_8"] == sha:
             return r["id"]
     sub = json.loads(raw)
-    n_obj = sum(len(v) for v in sub.values())
-    n_an = sum(1 for v in sub.values() for o in v if o.get("label") in ("hotspot", "crack"))
-    cv, gv = cv_of(variant)
     rid = f"S{len(rows) + 1:03d}"
-    rows.append({
-        "id": rid, "created_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+    row = {k: "" for k in FIELDS}
+    row.update({
+        "id": rid, "created_at": created_at or datetime.now().strftime("%Y-%m-%d %H:%M"),
         "file": path, "sha256_8": sha, "variant": variant, "method": method_of(variant),
-        "git_commit": commit or git_head(), "gate_version": gv, "cv_score": cv,
-        "n_images": len(sub), "n_objects": n_obj, "n_anomaly": n_an,
-        "submitted_at": "", "public_lb": "", "note": note,
+        "git_commit": commit or git_head(), "env": env_info(), "note": note,
+        "data_fingerprint": data_fingerprint(),
     })
+    row.update(cv_info(variant))
+    row.update(output_stats(sub, len(raw)))
+    for k, v in extra.items():
+        if k in FIELDS and v is not None:
+            row[k] = f"{v:.1f}" if isinstance(v, float) else v
+    rows.append(row)
     _save(rows)
     return rid
 
