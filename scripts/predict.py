@@ -55,12 +55,40 @@ def production_variant(state_path=STATE_PATH):
 
 
 def load_test_keys(test_dir):
-    """讀 test_images.csv，回傳提交檔的 key 清單（原字串，不可改）。"""
+    """回傳提交檔的 key 清單，以及這份清單的來源。
+
+    優先讀官方的 `test_images.csv`（key 必須與它**完全一致**）。
+
+    ⚠️ 2026-10-07 實際發布的測試集**沒有附 `test_images.csv`**，只有
+       `EO/image/*.jpg` 與 `IR/image/*.jpg`。這時改從資料夾建 key，
+       格式照官方 `sample_submission.json`：`test/{EO|IR}/image/<檔名>`。
+       這是**推論出來的**格式——若之後拿到官方 csv，以 csv 為準。
+    """
     p = os.path.join(test_dir, "test_images.csv")
-    if not os.path.exists(p):
-        sys.exit(f"找不到 {p}（測試集 2026-09-30 才開放）")
-    with open(p, encoding="utf-8") as f:
-        return [r["filename"] for r in csv.DictReader(f)]
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            return [r["filename"] for r in csv.DictReader(f)], p
+    keys = []
+    for m in ("EO", "IR"):
+        d = os.path.join(test_dir, m, "image")
+        if os.path.isdir(d):
+            keys += [f"test/{m}/image/{fn}" for fn in sorted(os.listdir(d))
+                     if fn.lower().endswith((".jpg", ".jpeg", ".png"))]
+    if not keys:
+        sys.exit(f"{test_dir} 底下既沒有 test_images.csv，也沒有 EO/IR 影像")
+    return keys, None
+
+
+def image_file(test_dir, key):
+    """key → 實際的影像檔路徑。
+
+    ⚠️ **不能**用 `os.path.join(test_dir, key)`：key 的前綴是 `test/`，
+       而實際資料夾是 `<test_dir>/EO/image/...`，直接拼會變成
+       `<test_dir>/test/EO/image/...`——一個不存在的路徑。
+       所以只取 key 裡的模態與檔名，路徑自己組。
+    """
+    m, _ = parse_key(key)
+    return os.path.join(test_dir, m, "image", os.path.basename(key.replace("\\", "/")))
 
 
 def parse_key(key):
@@ -94,8 +122,10 @@ def check_env():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="只檢查依賴，不跑推論")
-    ap.add_argument("--test-dir", default="test_set")
-    ap.add_argument("--train-root", default="train_set", help="模板庫從這裡建")
+    ap.add_argument("--test-dir", default=os.path.join("data", "test_set"))
+    ap.add_argument("--train-root", default=os.path.join("data", "train_set"),
+                    help="訓練資料（含模板庫）從這裡讀。⚠️ 是**包含** `train/` 的那一層——"
+                         "`pvvlm.dataset` 會自己再接 `train/`")
     ap.add_argument("--variant", default=None, choices=sorted(VARIANTS),
                     help="預設 = gate 認定的 production（cache/loop_state.json）")
     ap.add_argument("--out", default="submission.json")
@@ -112,8 +142,11 @@ def main():
               f"（{'來自 gate state' if os.path.exists(STATE_PATH) else '後備值'}）")
         sys.exit(0 if check_env() else 1)
 
-    keys = load_test_keys(args.test_dir)
-    print(f"測試影像 {len(keys)} 張")
+    keys, key_src = load_test_keys(args.test_dir)
+    print(f"測試影像 {len(keys)} 張（key 來源：{key_src or '由資料夾推得'}）")
+    missing = [k for k in keys if not os.path.exists(image_file(args.test_dir, k))]
+    if missing:
+        sys.exit(f"有 {len(missing)} 個 key 找不到對應影像，例如 {missing[:3]}")
 
     pipe: Pipeline = VARIANTS[args.variant](
         root=args.train_root, train_indices=set(list_indices(args.train_root))
@@ -128,7 +161,7 @@ def main():
 
     sub = {}
     for stem, mods in sorted(by_stem.items()):
-        paths = {m: os.path.join(args.test_dir, k) for m, k in mods.items()}
+        paths = {m: image_file(args.test_dir, k) for m, k in mods.items()}
         if "EO" in paths and "IR" in paths:
             eo, ir = pipe.predict_pair(paths["EO"], paths["IR"])
             out = {"EO": eo, "IR": ir}
@@ -149,18 +182,32 @@ def main():
     print(f"已寫出 {args.out}：{len(sub)} 張圖、{n_obj} 個物件（異常 {n_an}）"
           f"、{os.path.getsize(args.out) / 1e6:.2f} MB")
 
-    checker = os.path.join(args.test_dir, "make_submission.py")
-    if os.path.exists(checker):
+    # ⚠️ 官方檢查工具實際發布在**訓練集**旁（data/train_set/make_submission.py），
+    #    不在測試集旁。兩處都找。
+    cands = [os.path.join(args.test_dir, "make_submission.py"),
+             os.path.join(args.train_root, "make_submission.py")]
+    checker = next((c for c in cands if os.path.exists(c)), None)
+    if checker:
+        # 沒有官方 csv 時，把本次用的 key 清單寫成 csv 給檢查工具比對
+        csv_path = key_src
+        if csv_path is None:
+            csv_path = os.path.join("cache", "test_images.inferred.csv")
+            os.makedirs("cache", exist_ok=True)
+            with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["filename"])
+                w.writerows([k] for k in keys)
         print("\n官方格式檢查：")
-        # ⚠️ 用絕對路徑。`cwd=args.test_dir` 之下傳相對路徑會被疊成兩層——
-        #    2026-09-23 第一次真的跑 predict.py 就踩到，而在那之前
-        #    這段程式碼「看起來沒問題」已經一整天了。
-        subprocess.run(
-            [sys.executable, os.path.abspath(checker), "--check", os.path.abspath(args.out)],
-            cwd=os.path.abspath(args.test_dir), check=False,
+        # ⚠️ 用絕對路徑。`cwd` 之下傳相對路徑會被疊成兩層（2026-09-23 踩過）。
+        r = subprocess.run(
+            [sys.executable, os.path.abspath(checker), "--check", os.path.abspath(args.out),
+             "--test-images", os.path.abspath(csv_path)],
+            cwd=os.path.dirname(os.path.abspath(checker)), check=False,
         )
-    else:
-        print(f"\n⚠️ 找不到 {checker}，跳過官方格式檢查。送出前務必自己跑一次。")
+        if key_src is None:
+            print("  ⚠️ 比對的是**由資料夾推得**的 key 清單，不是官方 test_images.csv")
+        sys.exit(r.returncode)
+    print("\n⚠️ 找不到 make_submission.py，跳過官方格式檢查。送出前務必自己跑一次。")
 
 
 if __name__ == "__main__":
