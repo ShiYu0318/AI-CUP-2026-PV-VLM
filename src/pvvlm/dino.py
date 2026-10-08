@@ -51,10 +51,10 @@ def warp_crop(rgb, quad, size=SIZE):
 
 
 class DinoEmbedder:
-    """DINOv2-small 的 CLS 特徵（384 維）。延遲載入，第一次用到才下載。"""
+    """DINOv2 的 CLS 特徵（small 384 維、base 768 維）。延遲載入，第一次用到才下載。"""
 
-    def __init__(self, size=SIZE, batch=64):
-        self.size, self.batch, self._m = size, batch, None
+    def __init__(self, size=SIZE, batch=64, model_name=MODEL_NAME):
+        self.size, self.batch, self.model_name, self._m = size, batch, model_name, None
 
     def _load(self):
         if self._m is None:
@@ -62,7 +62,7 @@ class DinoEmbedder:
             from transformers import AutoModel
 
             self._torch = torch
-            self._m = AutoModel.from_pretrained(MODEL_NAME).eval()
+            self._m = AutoModel.from_pretrained(self.model_name).eval()
 
     def embed_crops(self, crops):
         """crops：(n, size, size, 3) uint8 RGB → (n, 384) float32。"""
@@ -74,12 +74,29 @@ class DinoEmbedder:
             with torch.no_grad():
                 out.append(self._m(pixel_values=torch.from_numpy(x).permute(0, 3, 1, 2))
                            .pooler_output.numpy())
-        return np.concatenate(out).astype(np.float32) if out else np.zeros((0, 384), np.float32)
+        if not out:
+            return np.zeros((0, self._m.config.hidden_size), np.float32)
+        return np.concatenate(out).astype(np.float32)
 
-    def embed(self, rgb, quads):
+    def embed(self, rgb, quads, context=False):
+        """`context=True` 時回傳 [自己的特徵, 自己 − 同圖所有框的平均]。
+
+        為什麼要同圖對照（RESULTS.md §15.12）
+        ------------------------------------
+        熱點的定義是「比**同一張圖**裡其他模組熱」，單看一個模組無法判斷。
+        標註框、場景分組 CV 實測：熱點 AUC 0.912 → **0.977**、AP 0.798 → **0.874**；
+        裂痕 AP 0.920 → 0.923。
+        ⚠️ 平均是對**同一次切分出來的框**取的——訓練與推論都用管線自己的切分，
+           兩邊的「同圖」定義才一致。
+        """
         if not quads:
-            return np.zeros((0, 384), np.float32)
-        return self.embed_crops(np.stack([warp_crop(rgb, q, self.size) for q in quads]))
+            self._load()
+            d = self._m.config.hidden_size
+            return np.zeros((0, 2 * d if context else d), np.float32)
+        F = self.embed_crops(np.stack([warp_crop(rgb, q, self.size) for q in quads]))
+        if context:
+            F = np.hstack([F, F - F.mean(0, keepdims=True)])
+        return F
 
 
 def read_rgb(path):
@@ -129,7 +146,7 @@ def best_f1_threshold(p, y, grid=None):
     return bt, best
 
 
-def collect_dino(root, indices, modality, segment_fn, emb):
+def collect_dino(root, indices, modality, segment_fn, emb, context=False):
     """在訓練影像上，**用管線自己的切分**取框 → DINOv2 特徵 → 依標註打標籤。
 
     回傳 (F, y, owner)：owner 是每個框所屬的影像 index，用來做場景分組的折外切分。
@@ -145,7 +162,7 @@ def collect_dino(root, indices, modality, segment_fn, emb):
         quads = segment_fn(p, modality)
         if not quads:
             continue
-        Fs.append(emb.embed(read_rgb(p), quads))
+        Fs.append(emb.embed(read_rgb(p), quads, context=context))
         ys.append(np.asarray(label_quads(quads, S[(i, modality)].shapes, MODALITY_ANOMALY[modality])))
         owner += [i] * len(quads)
     if not Fs:
@@ -166,14 +183,14 @@ def oof_threshold(root, train_indices, F, y, owner, modality, k=3, seed=0, C=0.5
     return best_f1_threshold(p, y)
 
 
-def classify_by_dino(emb, clf, thresholds):
+def classify_by_dino(emb, clf, thresholds, context=False):
     """管線用的分類函式（與 `classify_by_blend` 同一個介面）。"""
     from .dataset import MODALITY_ANOMALY
 
     def _clf(image_path, modality, quads, cross=None, locator=None):
         if not quads:
             return []
-        p = clf.predict_proba(emb.embed(read_rgb(image_path), quads), modality)
+        p = clf.predict_proba(emb.embed(read_rgb(image_path), quads, context=context), modality)
         an = MODALITY_ANOMALY[modality]
         return [an if v >= thresholds[modality] else "solar_panel" for v in p]
 

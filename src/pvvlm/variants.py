@@ -1253,7 +1253,8 @@ def _count_rows_rel_e2e_L3(root, train_indices, seed=0):
     )
 
 
-def _count_rows_tight_dino_L3(root, train_indices, seed=0):
+def _count_rows_tight_dino_L3(root, train_indices, seed=0, context=False,
+                              model_name=None, C=0.5):
     """旋轉框切分（現行最佳）＋ **DINOv2 預訓練特徵**做異常分類。
 
     為什麼（RESULTS.md §15.11）
@@ -1283,20 +1284,37 @@ def _count_rows_tight_dino_L3(root, train_indices, seed=0):
     seg_fn = memoise_segment(
         segment_counted_rows(seg, counter, {"EO": strip_eo}, ref, tight=True)
     )
-    emb = DinoEmbedder()
-    clf = DinoClassifier()
+    from .dino import MODEL_NAME
+
+    emb = DinoEmbedder(model_name=model_name or MODEL_NAME)
+    clf = DinoClassifier(C)
     th = {}
     for m in ("EO", "IR"):
-        F, y, owner = collect_dino(root, train_indices, m, seg_fn, emb)
-        th[m], _ = oof_threshold(root, train_indices, F, y, owner, m, seed=seed)
+        F, y, owner = collect_dino(root, train_indices, m, seg_fn, emb, context=context)
+        th[m], _ = oof_threshold(root, train_indices, F, y, owner, m, seed=seed, C=C)
         clf.fit(F, y, m)
     return Pipeline(
         segment=seg_fn,
-        classify=classify_by_dino(emb, clf, th),
+        classify=classify_by_dino(emb, clf, th, context=context),
         bank=medoid_bank(root, indices=train_indices),
         use_cross_modal=True,
         cross_modal_segment=False,
     )
+
+
+def _count_rows_tight_dinoctx_L3(root, train_indices, seed=0):
+    """DINOv2 ＋ **同圖對照**（自己的特徵 − 同圖所有模組的平均）。
+
+    標註框、場景分組 CV（`scripts/dinoexp.py`）：熱點 AUC 0.912→0.977、AP 0.798→0.874；
+    裂痕 AP 0.920→0.923。熱點的定義就是「比同一張圖裡其他模組熱」。
+    """
+    return _count_rows_tight_dino_L3(root, train_indices, seed=seed, context=True)
+
+
+def _count_rows_tight_dinobctx_L3(root, train_indices, seed=0):
+    """同上，但骨幹換成 **DINOv2-base**（8600 萬參數，small 是 2200 萬）。"""
+    return _count_rows_tight_dino_L3(root, train_indices, seed=seed, context=True,
+                                     model_name="facebook/dinov2-base")
 
 
 def _count_rows_tightir_L3(root, train_indices, seed=0):
@@ -1621,6 +1639,8 @@ VARIANTS = {
     "count_rows_rel_e2eir_L3": _count_rows_rel_e2eir_L3,
     "count_rows_rel_e2e_L3": _count_rows_rel_e2e_L3,
     "count_rows_tight_dino_L3": _count_rows_tight_dino_L3,
+    "count_rows_tight_dinoctx_L3": _count_rows_tight_dinoctx_L3,
+    "count_rows_tight_dinobctx_L3": _count_rows_tight_dinobctx_L3,
     "count_rows_tightir_L3": _count_rows_tightir_L3,
     "count_rows_tight_L3": _count_rows_tight_L3,
     "count_rows_locref_L3": _count_rows_locref_L3,
