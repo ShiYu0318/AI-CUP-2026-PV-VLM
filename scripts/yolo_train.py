@@ -6,6 +6,7 @@
    （§15.7 的逐位元等價只對 `.venv-repro` 成立）。
 """
 import argparse
+import os
 
 from ultralytics import YOLO
 
@@ -22,7 +23,7 @@ def main():
     YOLO(a.model).train(
         data=a.data, epochs=a.epochs, imgsz=a.imgsz, batch=a.batch, device="mps",
         workers=4, seed=0, deterministic=True, patience=15,
-        project="cache/yolo_runs", name=a.name, exist_ok=True,
+        project=os.path.abspath("cache/yolo_runs"), name=a.name, exist_ok=True,
         degrees=10.0, perspective=0.0005, flipud=0.5, fliplr=0.5,
         plots=False, verbose=True,
     )
