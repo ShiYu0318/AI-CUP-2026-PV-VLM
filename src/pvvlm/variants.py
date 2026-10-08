@@ -1317,6 +1317,38 @@ def _count_rows_tight_dinobctx_L3(root, train_indices, seed=0):
                                      model_name="facebook/dinov2-base")
 
 
+def _yolo_dinoctx_L3(root, train_indices, seed=0):
+    """**YOLO26-seg** 切模組 ＋ DINOv2-small＋同圖對照判異常（RESULTS.md §15.16）。
+
+    為什麼
+    ------
+    把 S004 的框畫在測試影像上：近拍與斜向陣列的切分整個失效（框跨在模組縫上、
+    把幾片合成一片），測試集預測的模組邊長中位 126px，訓練集 GT 只有 77px。
+    古典切分＋格數計數的前提是「畫面裡是完整陣列」，新場景常常不是。
+    預訓練實例分割不需要這個前提。
+
+    ⚠️ YOLO 預測由 `PVVLM_YOLO_PRED` 指定；CV 只能跑 YOLO 沒看過的那一折（`--only-fold`）。
+    """
+    from .dino import DinoClassifier, DinoEmbedder, classify_by_dino, collect_dino, oof_threshold
+    from .yolo_seg import segment_from_yolo
+
+    seg_fn = segment_from_yolo()
+    emb = DinoEmbedder()
+    clf = DinoClassifier()
+    th = {}
+    for m in ("EO", "IR"):
+        F, y, owner = collect_dino(root, train_indices, m, seg_fn, emb, context=True)
+        th[m], _ = oof_threshold(root, train_indices, F, y, owner, m, seed=seed)
+        clf.fit(F, y, m)
+    return Pipeline(
+        segment=seg_fn,
+        classify=classify_by_dino(emb, clf, th, context=True),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 def _count_rows_tightir_L3(root, train_indices, seed=0):
     """`count_rows_tight_L3`，但 **只有 IR 用旋轉框**，EO 維持軸對齊。
 
@@ -1639,6 +1671,7 @@ VARIANTS = {
     "count_rows_rel_e2eir_L3": _count_rows_rel_e2eir_L3,
     "count_rows_rel_e2e_L3": _count_rows_rel_e2e_L3,
     "count_rows_tight_dino_L3": _count_rows_tight_dino_L3,
+    "yolo_dinoctx_L3": _yolo_dinoctx_L3,
     "count_rows_tight_dinoctx_L3": _count_rows_tight_dinoctx_L3,
     "count_rows_tight_dinobctx_L3": _count_rows_tight_dinobctx_L3,
     "count_rows_tightir_L3": _count_rows_tightir_L3,

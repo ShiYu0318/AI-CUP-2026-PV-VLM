@@ -1,0 +1,60 @@
+"""把訓練標註轉成 YOLO 實例分割格式（類別無關：一類「模組」）。
+
+    .venv-repro/bin/python scripts/yolo_data.py [--fold 0] [--all]
+
+- 異常框就是整片模組（RESULTS.md §15.15），所以三類全部當成同一類；分類交給 DINOv2
+- 驗證集 = v4 場景分組的第 `fold` 折（`--all` 則全部進訓練、只留 val 給 ultralytics 看曲線）
+- 影像用符號連結，不複製
+輸出 cache/yolo/<name>/{images,labels}/{train,val}/ 與 data.yaml
+"""
+from __future__ import annotations
+
+# ⚠️ 必須早於 numpy / torch / cv2（RESULTS.md §14.26）
+import pvvlm.repro  # noqa: F401  # isort: skip
+
+import argparse
+import os
+import shutil
+
+import cv2
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--fold", type=int, default=0)
+    ap.add_argument("--all", action="store_true", help="全部影像都進訓練（產生測試提交用）")
+    a = ap.parse_args()
+
+    from pvvlm.dataset import image_path, list_indices, load_split
+    from pvvlm.scene import cv_splits
+
+    root = "data/train_set"
+    idx = list_indices(root)
+    tr, va = cv_splits(root, idx, k=4)[a.fold]
+    if a.all:
+        tr = sorted(idx)
+    name = "all" if a.all else f"fold{a.fold}"
+    out = os.path.abspath(f"cache/yolo/{name}")
+    shutil.rmtree(out, ignore_errors=True)
+    n = {"train": 0, "val": 0}
+    for split, ids in (("train", tr), ("val", va)):
+        os.makedirs(f"{out}/images/{split}"); os.makedirs(f"{out}/labels/{split}")
+        for m in ("EO", "IR"):
+            S = load_split(root, ids, modality=m)
+            for i in ids:
+                src = os.path.abspath(str(image_path(root, i, m)))
+                h, w = cv2.imread(src, cv2.IMREAD_UNCHANGED).shape[:2]
+                stem = f"{m}_{i}"
+                os.symlink(src, f"{out}/images/{split}/{stem}.jpg")
+                with open(f"{out}/labels/{split}/{stem}.txt", "w") as f:
+                    for s in S[(i, m)].shapes:
+                        xy = " ".join(f"{min(max(x / w, 0), 1):.6f} {min(max(y / h, 0), 1):.6f}" for x, y in s.points)
+                        f.write(f"0 {xy}\n")
+                n[split] += 1
+    with open(f"{out}/data.yaml", "w") as f:
+        f.write(f"path: {out}\ntrain: images/train\nval: images/val\nnames:\n  0: module\n")
+    print(f"{name}: train {n['train']} 張、val {n['val']} 張 → {out}/data.yaml")
+
+
+if __name__ == "__main__":
+    main()

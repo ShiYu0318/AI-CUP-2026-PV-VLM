@@ -87,6 +87,8 @@ def main():
                     help="分類器的 random_state。**訓練式變體的 FLOOR 校準要換這個**——"
                          "切分 seed 的變異只有 0.0003，量不到權重初始化的雜訊")
     ap.add_argument("--limit", type=int, default=0, help="只用前 N 個 index（快速冒煙測試）")
+    ap.add_argument("--only-fold", type=int, default=None,
+                    help="只跑第 K 折（模型只有單折時用，例如 YOLO 的 fold0；不進 gate）")
     ap.add_argument("--text", choices=["bigram", "char", "bert", "none"], default="bigram")
     ap.add_argument("--log", default=xlog.DEFAULT_PATH)
     ap.add_argument("--no-log", action="store_true")
@@ -119,8 +121,10 @@ def main():
 
         args.split = args.split or DEFAULT_SPLIT
         args.scene_tau = DEFAULT_TAU if args.scene_tau is None else args.scene_tau
-        for tr, va in cv_splits(args.root, idx, k=args.folds, seed=args.seed,
-                                split=args.split, tau=args.scene_tau):
+        for fk, (tr, va) in enumerate(cv_splits(args.root, idx, k=args.folds, seed=args.seed,
+                                                split=args.split, tau=args.scene_tau)):
+            if args.only_fold is not None and fk != args.only_fold:
+                continue
             gt, pred = run_fold(args.root, S, tr, va, args.variant, text_fn,
                                 seed=args.clf_seed)
             for p in PROTOCOL_FAMILY:
