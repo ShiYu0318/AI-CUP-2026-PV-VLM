@@ -1,0 +1,128 @@
+"""程序化合成異常：在正常模組上畫熱點 / 裂痕，擴充 YOLO 三類訓練集（RESULTS.md §15.27）。
+
+    .venv-repro/bin/python scripts/synth_anomaly.py --src cache/yolo/fold0_3cls --dst cache/yolo/fold0_3cls_syn
+
+為什麼
+------
+三類 YOLO 在 fold0（未見場景）有 crack .93 / hotspot 1.0 的召回，到了測試集卻只判出 1 個熱點。
+目視（cache/sheet_train_hot.jpg vs sheet_test_hot.jpg）：訓練集的熱點是**少數幾片模組**反覆出現
+（近乎重複影格）、多是近拍的大亮塊；測試集多是遠景小模組上的**圓形亮斑**，大小位置不固定。
+模型學到的是「那幾片模組」，不是「熱點」。物理上熱點就是局部升溫 → 程序化合成是合理的。
+
+做法（只動訓練集；驗證集維持真實異常）：
+- 每張訓練影像產生 1 張合成版，從正常模組裡隨機挑 1～4 片
+- IR：模組內隨機位置畫圓形或方形的高斯亮斑（半徑 6%～30% 模組邊長、亮度 +40～+150）→ hotspot
+- EO：白色斑點群（3～10 點）或細白裂紋折線 → crack
+- 原本的異常標註保留
+"""
+# ⚠️ 必須早於 numpy / torch / cv2（RESULTS.md §14.26）
+import pvvlm.repro  # noqa: F401  # isort: skip
+
+import argparse
+import os
+import shutil
+
+import cv2
+import numpy as np
+
+
+def read_labels(path, w, h):
+    out = []
+    for line in open(path):
+        v = line.split()
+        pts = (np.array(list(map(float, v[1:])), np.float32).reshape(-1, 2) * [w, h]).astype(np.float32)
+        out.append([int(v[0]), pts])
+    return out
+
+
+def rand_point(poly, rng):
+    x0, y0 = poly.min(0); x1, y1 = poly.max(0)
+    for _ in range(50):
+        p = (rng.uniform(x0, x1), rng.uniform(y0, y1))
+        if cv2.pointPolygonTest(poly, p, True) > 2:
+            return p
+    return tuple(poly.mean(0))
+
+
+def add_hotspot(img, poly, rng):
+    side = np.sqrt(cv2.contourArea(poly))
+    cx, cy = rand_point(poly, rng)
+    r = max(1.5, side * rng.uniform(0.06, 0.30))
+    amp = rng.uniform(40, 150)
+    yy, xx = np.mgrid[0:img.shape[0], 0:img.shape[1]].astype(np.float32)
+    if rng.random() < 0.6:                                   # 圓形熱斑
+        blob = np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * (r / 1.5) ** 2))
+    else:                                                    # 方形（電池片）熱區
+        blob = ((np.abs(xx - cx) < r) & (np.abs(yy - cy) < r * rng.uniform(0.5, 1.5))).astype(np.float32)
+        blob = cv2.GaussianBlur(blob, (0, 0), max(0.8, r / 6))
+    mask = np.zeros(img.shape[:2], np.uint8)
+    cv2.fillPoly(mask, [poly.astype(np.int32)], 1)
+    add = (amp * blob * mask)[..., None]
+    return np.clip(img.astype(np.float32) + add, 0, 255).astype(np.uint8)
+
+
+def add_crack(img, poly, rng):
+    side = np.sqrt(cv2.contourArea(poly))
+    out = img.copy()
+    mask = np.zeros(img.shape[:2], np.uint8)
+    cv2.fillPoly(mask, [poly.astype(np.int32)], 1)
+    layer = np.zeros(img.shape[:2], np.float32)
+    if rng.random() < 0.5:                                   # 白色斑點群
+        cx, cy = rand_point(poly, rng)
+        for _ in range(rng.integers(3, 11)):
+            p = (int(cx + rng.normal(0, side * 0.12)), int(cy + rng.normal(0, side * 0.12)))
+            cv2.circle(layer, p, max(1, int(side * rng.uniform(0.01, 0.035))), 1.0, -1)
+    else:                                                    # 細白裂紋折線
+        p = np.array(rand_point(poly, rng))
+        pts = [p]
+        ang = rng.uniform(0, np.pi)
+        for _ in range(rng.integers(3, 8)):
+            ang += rng.normal(0, 0.6)
+            p = p + side * rng.uniform(0.05, 0.15) * np.array([np.cos(ang), np.sin(ang)])
+            pts.append(p)
+        cv2.polylines(layer, [np.array(pts, np.int32)], False, 1.0, max(1, int(side * 0.012)))
+    layer = cv2.GaussianBlur(layer, (0, 0), 0.7) * mask
+    a = rng.uniform(0.5, 0.9)
+    white = rng.uniform(200, 255)
+    out = (out.astype(np.float32) * (1 - a * layer[..., None]) + white * a * layer[..., None])
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", required=True)
+    ap.add_argument("--dst", required=True)
+    ap.add_argument("--seed", type=int, default=0)
+    a = ap.parse_args()
+    rng = np.random.default_rng(a.seed)
+    src, dst = os.path.abspath(a.src), os.path.abspath(a.dst)
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(src, dst, symlinks=True)
+    os.makedirs(f"{dst}/images/train_syn", exist_ok=True)
+    n = {1: 0, 2: 0}
+    for f in sorted(os.listdir(f"{src}/images/train")):
+        stem = f[:-4]
+        img = cv2.imread(f"{src}/images/train/{f}")
+        h, w = img.shape[:2]
+        labs = read_labels(f"{src}/labels/train/{stem}.txt", w, h)
+        normal = [i for i, (k, _) in enumerate(labs) if k == 0 and cv2.contourArea(_) > 64]
+        if not normal:
+            continue
+        ir = stem.startswith("IR")
+        for i in rng.choice(normal, size=min(len(normal), int(rng.integers(1, 5))), replace=False):
+            img = add_hotspot(img, labs[i][1], rng) if ir else add_crack(img, labs[i][1], rng)
+            labs[i][0] = 2 if ir else 1
+            n[labs[i][0]] += 1
+        cv2.imwrite(f"{dst}/images/train/syn_{stem}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        with open(f"{dst}/labels/train/syn_{stem}.txt", "w") as fo:
+            for k, pts in labs:
+                xy = " ".join(f"{min(max(x / w, 0), 1):.6f} {min(max(y / h, 0), 1):.6f}" for x, y in pts)
+                fo.write(f"{k} {xy}\n")
+    os.rmdir(f"{dst}/images/train_syn")
+    with open(f"{dst}/data.yaml", "w") as fo:
+        fo.write(open(f"{src}/data.yaml").read().replace(src, dst))
+    print(f"合成：crack {n[1]}、hotspot {n[2]} → {dst}")
+
+
+if __name__ == "__main__":
+    main()
