@@ -35,7 +35,11 @@ def main():
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--imgsz", type=int, default=1024)
     ap.add_argument("--batch", type=int, default=2)
+    ap.add_argument("--resume", default=None, help="從某次中斷的 last.pt 接著訓練（沿用原本的設定與輸出資料夾）")
     a = ap.parse_args()
+    if a.resume:
+        YOLO(a.resume).train(resume=True)
+        return
     YOLO(a.model).train(
         data=a.data, epochs=a.epochs, imgsz=a.imgsz, batch=a.batch, device="mps",
         workers=4, seed=0, deterministic=True, patience=15,
