@@ -29,6 +29,20 @@ def to_quad(poly):
     return cv2.boxPoints(cv2.minAreaRect(hull))
 
 
+def to_poly(poly, eps=0.004, max_pts=100):
+    """凸包＋輕度簡化的多邊形（官方允許 3～100 點）。"""
+    poly = np.asarray(poly, np.float32)
+    if len(poly) < 3:
+        return None
+    hull = cv2.convexHull(poly)
+    peri = cv2.arcLength(hull, True)
+    ap = cv2.approxPolyDP(hull, eps * peri, True).reshape(-1, 2)
+    while len(ap) > max_pts:
+        eps *= 1.5
+        ap = cv2.approxPolyDP(hull, eps * peri, True).reshape(-1, 2)
+    return ap if len(ap) >= 3 else None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--weights", required=True)
@@ -36,6 +50,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--imgsz", type=int, default=768)
     ap.add_argument("--conf", type=float, default=0.05)
+    ap.add_argument("--shape", choices=["quad", "poly"], default="quad")
     a = ap.parse_args()
     files = sorted(glob.glob(a.images))
     model = YOLO(a.weights)
@@ -47,7 +62,7 @@ def main():
             dets = []
             if r.masks is not None:
                 for poly, c in zip(r.masks.xy, r.boxes.conf.tolist()):
-                    q = to_quad(poly)
+                    q = to_quad(poly) if a.shape == "quad" else to_poly(poly)
                     if q is not None:
                         dets.append({"q": np.round(q, 2).tolist(), "c": round(float(c), 4)})
             out[os.path.abspath(f)] = dets
