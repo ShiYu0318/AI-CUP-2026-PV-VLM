@@ -25,6 +25,10 @@ def _load():
         for p in spec.split(":"):
             with open(p) as f:
                 d.update(json.load(f))
+        empty = [k for k, v in d.items() if not v]
+        if empty:
+            # ⚠️ 每張影像都有模組；整張空白代表推論出錯（§15.21），不能讓它悄悄流進提交檔
+            raise RuntimeError(f"YOLO 預測檔有 {len(empty)} 張影像 0 個框（例如 {empty[0]}），請重跑推論")
         _CACHE[spec] = d
     return _CACHE[spec]
 

@@ -138,17 +138,22 @@ def _save(rows):
 
 
 def _stats(rows):
-    """(已有 LB 的列, LB−CV 平均偏移, Spearman 或 None, 最後送出的列, CV 最好的列)"""
-    scored = [r for r in rows if r.get("public_lb") and r.get("cv_score")]
+    """(已上傳的列, 同時有 CV 與 LB 的列, LB−CV 平均偏移, Spearman 或 None, 最後送出的列, CV 最好的列)
+
+    ⚠️ 「已上傳」只看 LB 是不是數字——沒有 CV 的提交（例如 S004 之後的變體）也要算進去，
+       否則「LB 最高」與「最後一次送出」會漏掉它們。
+    """
+    uploaded = [r for r in rows if _num(r.get("public_lb"))]
+    scored = [r for r in uploaded if _num(r.get("cv_score"))]
+    last = max(uploaded, key=lambda r: r["submitted_at"]) if uploaded else None
     if not scored:
-        return scored, None, None, None, None
+        return uploaded, scored, None, None, last, None
     cv = [float(r["cv_score"]) for r in scored]
     lb = [float(r["public_lb"]) for r in scored]
     off = sum(b - a for a, b in zip(cv, lb)) / len(cv)
     rho = _spearman(cv, lb) if len(scored) >= 3 else None
-    last = max(scored, key=lambda r: r["submitted_at"])
     best = max(scored, key=lambda r: float(r["cv_score"]))
-    return scored, off, rho, last, best
+    return uploaded, scored, off, rho, last, best
 
 
 #: 總表用的方法簡述（只寫與其他提交的**差異**；完整方法在各編號的段落）
@@ -165,7 +170,7 @@ METHOD_SHORT = {
 def render(rows=None):
     """把 CSV 渲染成 `docs/SUBMISSIONS.md`——**以編號為主**：編號、方法、分數。"""
     rows = _rows() if rows is None else rows
-    scored, off, rho, last, best = _stats(rows)
+    uploaded, scored, off, rho, last, best = _stats(rows)
     g = lambda r, k: r.get(k) or "—"  # noqa: E731
     L = ["# 提交紀錄", "",
          "> ⚠️ 本檔由 `scripts/submissions.py` **自動產生**，不要手改。"
@@ -181,16 +186,18 @@ def render(rows=None):
                  f"{g(r, 'cv_score')} | {METHOD_SHORT.get(r['variant'], r['variant'])} |")
 
     L += ["", "## 摘要", ""]
+    if uploaded:
+        best_lb = max(uploaded, key=lambda r: float(r["public_lb"]))
+        L += [f"- 已上傳 **{len(uploaded)}** 份；LB 最高 **{best_lb['public_lb']}**（{best_lb['id']}）"]
     if scored:
-        best_lb = max(scored, key=lambda r: float(r["public_lb"]))
-        L += [f"- 已上傳 **{len(scored)}** 份；LB 最高 **{best_lb['public_lb']}**（{best_lb['id']}）",
-              f"- LB − CV 平均偏移 **{off:+.4f}**（CV 是我們重建的尺）"]
+        L += [f"- LB − CV 平均偏移 **{off:+.4f}**（CV 是我們重建的尺）"]
         if rho is not None:
             L.append(f"- CV 與 LB 的排序相關 **{rho:+.3f}**（+1 ＝ 兩把尺排序一致）")
+    if last:
         L.append(f"- 最後一次送出：**{last['id']}**——⚠️ Private 看的是**最後一次有效提交**")
-        if last["id"] != best["id"]:
+        if best and last["id"] != best["id"]:
             L.append(f"  - 提醒：CV 最好的是 {best['id']}，不是最後送的那份")
-    else:
+    if not uploaded:
         L.append(f"- 已登記 {len(rows)} 份，還沒有 LB 分數")
 
     L += ["", "## 各編號", ""]
@@ -420,6 +427,28 @@ def _set_lb(rid, score, note, when, parts):
     sys.exit(f"找不到 {rid}")
 
 
+def _num(x):
+    """可轉成數字才算有分數（「作廢」、空字串都不算）。"""
+    try:
+        float(x)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def void(rid, reason):
+    """把一筆提交標記為作廢（例如輸出有缺），**不要上傳**。紀錄保留，供追溯。"""
+    with _Lock():
+        rows = _rows()
+        for r in rows:
+            if r["id"] == rid:
+                r["public_lb"] = "作廢"
+                r["note"] = f"⛔ 作廢：{reason}" + ("；" + r["note"] if r["note"] else "")
+                _save(rows)
+                return r
+        sys.exit(f"找不到 {rid}")
+
+
 def _spearman(a, b):
     def rank(x):
         o = sorted(range(len(x)), key=lambda i: x[i])
@@ -450,7 +479,7 @@ def show():
         if r.get("method"):
             for part in r["method"].split("｜"):
                 print(f"      {part}")
-    scored = [r for r in rows if r["public_lb"] and r["cv_score"]]
+    scored = [r for r in rows if _num(r["public_lb"]) and _num(r["cv_score"])]
     if scored:
         cv = [float(r["cv_score"]) for r in scored]
         lb = [float(r["public_lb"]) for r in scored]
@@ -483,6 +512,9 @@ def main():
     for k in ("tiou", "text", "crack", "hotspot", "panel"):
         b.add_argument(f"--{k}", type=float, default=None, help=f"官方拆解：{k}")
     b.add_argument("--rank", default=None, help="排名，例如 54/56")
+    v = sp.add_parser("void", help="標記為作廢（不要上傳）")
+    v.add_argument("id")
+    v.add_argument("reason")
     sp.add_parser("show")
     sp.add_parser("render", help="重新產生 docs/SUBMISSIONS.md")
     args = ap.parse_args()
@@ -492,6 +524,9 @@ def main():
         r = set_lb(args.id, args.score, args.note, args.when, tiou=args.tiou, text=args.text,
                    crack=args.crack, hotspot=args.hotspot, panel=args.panel, rank=args.rank)
         print(f"{r['id']} {r['variant']}：CV {r['cv_score']} → LB {r['public_lb']}")
+    elif args.cmd == "void":
+        r = void(args.id, args.reason)
+        print(f"{r['id']} 已標記作廢：{args.reason}")
     elif args.cmd == "render":
         render()
         print(f"已產生 {DOC}")

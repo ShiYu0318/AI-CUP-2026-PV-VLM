@@ -67,6 +67,26 @@ def main():
                         dets.append({"q": np.round(q, 2).tolist(), "c": round(float(c), 4)})
             out[os.path.abspath(f)] = dets
         print(f"{min(s + 16, len(files))}/{len(files)}", flush=True)
+    # ⚠️ MPS 在與訓練同時跑時會**靜默地**回傳 0 個框（RESULTS.md §15.21：300/1392 張）。
+    #    這個資料集每張影像都有模組，空結果一定是出錯 → 單張重跑；還是空就中止。
+    empty = [f for f in files if not out[os.path.abspath(f)]]
+    if empty:
+        print(f"⚠️ {len(empty)} 張影像 0 個框，逐張重跑……", flush=True)
+        for f in empty:
+            r = model.predict([f], imgsz=a.imgsz, conf=a.conf, device="mps", max_det=500,
+                              retina_masks=True, verbose=False)[0]
+            dets = []
+            if r.masks is not None:
+                for poly, c in zip(r.masks.xy, r.boxes.conf.tolist()):
+                    q = to_quad(poly) if a.shape == "quad" else to_poly(poly)
+                    if q is not None:
+                        dets.append({"q": np.round(q, 2).tolist(), "c": round(float(c), 4)})
+            out[os.path.abspath(f)] = dets
+        still = [f for f in empty if not out[os.path.abspath(f)]]
+        if still:
+            raise SystemExit(f"❌ 重跑後仍有 {len(still)} 張 0 個框（例如 {still[:3]}）——"
+                             "GPU 可能正被其他工作占用，請確認沒有同時在訓練")
+        print("   重跑後全部有框 ✓", flush=True)
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     with open(a.out, "w") as f:
         json.dump(out, f)
