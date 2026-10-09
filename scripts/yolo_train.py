@@ -8,7 +8,23 @@
 import argparse
 import os
 
+import torch
 from ultralytics import YOLO
+
+# ⚠️ MPS 的 nonzero 會隨機回傳越界索引（RESULTS.md §15.19：
+#    `index 11584 is out of bounds: 0, range 0 to 4`，在 ultralytics/utils/loss.py 的
+#    `fg_mask.nonzero()`）。MPS 張量改到 CPU 上算，結果搬回原裝置；其他裝置不受影響。
+_nonzero = torch.Tensor.nonzero
+
+
+def _safe_nonzero(self, *args, **kwargs):
+    if self.device.type != "mps":
+        return _nonzero(self, *args, **kwargs)
+    r = _nonzero(self.cpu(), *args, **kwargs)
+    return tuple(t.to(self.device) for t in r) if isinstance(r, tuple) else r.to(self.device)
+
+
+torch.Tensor.nonzero = _safe_nonzero
 
 
 def main():
