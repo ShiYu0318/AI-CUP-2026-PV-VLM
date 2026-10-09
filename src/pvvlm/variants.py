@@ -1349,6 +1349,27 @@ def _yolo_dinoctx_L3(root, train_indices, seed=0):
     )
 
 
+def _yolo3_L3(root, train_indices, seed=0):
+    """**三類 YOLO26-seg 直接偵測** solar_panel / crack / hotspot（RESULTS.md §15.26）。
+
+    為什麼
+    ------
+    YOLO 切模組＋DINOv2 分類在 fold0 有 crack .94、hotspot .90，到 LB 只剩 .07 / .14～.25；
+    而官方 baseline 有 0.6523——它的異常偵測在測試集上是有效的。最標準的作法就是
+    端到端偵測三類：看得到整張影像的上下文，不靠「切出來的模組長怎樣」。
+    ⚠️ 預測由 `PVVLM_YOLO_PRED` 指定；CV 只能跑 YOLO 沒看過的那一折（`--only-fold`）。
+    """
+    from .yolo_seg import classify_from_yolo, segment_from_yolo
+
+    return Pipeline(
+        segment=segment_from_yolo(),
+        classify=classify_from_yolo(),
+        bank=medoid_bank(root, indices=train_indices),
+        use_cross_modal=True,
+        cross_modal_segment=False,
+    )
+
+
 def _count_rows_tightir_L3(root, train_indices, seed=0):
     """`count_rows_tight_L3`，但 **只有 IR 用旋轉框**，EO 維持軸對齊。
 
@@ -1672,6 +1693,7 @@ VARIANTS = {
     "count_rows_rel_e2e_L3": _count_rows_rel_e2e_L3,
     "count_rows_tight_dino_L3": _count_rows_tight_dino_L3,
     "yolo_dinoctx_L3": _yolo_dinoctx_L3,
+    "yolo3_L3": _yolo3_L3,
     "count_rows_tight_dinoctx_L3": _count_rows_tight_dinoctx_L3,
     "count_rows_tight_dinobctx_L3": _count_rows_tight_dinobctx_L3,
     "count_rows_tightir_L3": _count_rows_tightir_L3,

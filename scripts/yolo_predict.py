@@ -3,7 +3,7 @@
     .venv-yolo/bin/python scripts/yolo_predict.py --weights cache/yolo_runs/fold0_n768/weights/best.pt \\
         --images 'data/train_set/train/*/image/*.jpg' --out cache/yolo_pred/fold0_n768_train.json
 
-輸出 `{影像絕對路徑: [{"q": [[x, y] × 4], "c": 信心}, ...]}`；門檻由管線端（`PVVLM_YOLO_CONF`）決定。
+輸出 `{影像絕對路徑: [{"q": [[x, y] × 4], "c": 信心, "k": 類別編號}, ...]}`；門檻由管線端（`PVVLM_YOLO_CONF`）決定。
 遮罩輪廓 → approxPolyDP 逐步放寬到 4 個頂點；做不到就用 minAreaRect。
 """
 import argparse
@@ -61,10 +61,10 @@ def main():
                                              max_det=500, retina_masks=True, verbose=False)):
             dets = []
             if r.masks is not None:
-                for poly, c in zip(r.masks.xy, r.boxes.conf.tolist()):
+                for poly, c, k in zip(r.masks.xy, r.boxes.conf.tolist(), r.boxes.cls.tolist()):
                     q = to_quad(poly) if a.shape == "quad" else to_poly(poly)
                     if q is not None:
-                        dets.append({"q": np.round(q, 2).tolist(), "c": round(float(c), 4)})
+                        dets.append({"q": np.round(q, 2).tolist(), "c": round(float(c), 4), "k": int(k)})
             out[os.path.abspath(f)] = dets
         print(f"{min(s + 16, len(files))}/{len(files)}", flush=True)
     # ⚠️ MPS 在與訓練同時跑時會**靜默地**回傳 0 個框（RESULTS.md §15.21：300/1392 張）。
@@ -77,10 +77,10 @@ def main():
                               retina_masks=True, verbose=False)[0]
             dets = []
             if r.masks is not None:
-                for poly, c in zip(r.masks.xy, r.boxes.conf.tolist()):
+                for poly, c, k in zip(r.masks.xy, r.boxes.conf.tolist(), r.boxes.cls.tolist()):
                     q = to_quad(poly) if a.shape == "quad" else to_poly(poly)
                     if q is not None:
-                        dets.append({"q": np.round(q, 2).tolist(), "c": round(float(c), 4)})
+                        dets.append({"q": np.round(q, 2).tolist(), "c": round(float(c), 4), "k": int(k)})
             out[os.path.abspath(f)] = dets
         still = [f for f in empty if not out[os.path.abspath(f)]]
         if still:
