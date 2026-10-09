@@ -1,2 +1,4 @@
 bert-base-chinese	8f23c25b06e129b6c986331a13d8d025a92cf0ea	# HuggingFace snapshot，BERTScore（scripts/measure_bert.py）用
 facebook/dinov2-small	ed25f3a31f01632728cabb09d1542f84ab7b0056	# 異常分類的預訓練特徵（src/pvvlm/dino.py）
+cache/weights/yolo26n-seg.pt	sha256:361fbfabab285c32	# Ultralytics v8.4.0 release 的 COCO 預訓練權重（ultralytics 8.4.174）
+cache/weights/fold0_n768_ep1.pt	sha256:24cafe588cfbbb52	# scripts/yolo_train.py fold0、epoch1（epoch2 遇 MPS bug 中斷，RESULTS.md §15.18）；S006 用
