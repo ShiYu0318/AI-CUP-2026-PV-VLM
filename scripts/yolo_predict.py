@@ -51,13 +51,40 @@ def main():
     ap.add_argument("--imgsz", type=int, default=768)
     ap.add_argument("--conf", type=float, default=0.05)
     ap.add_argument("--shape", choices=["quad", "poly"], default="quad")
+    ap.add_argument("--adaptive", default=None,
+                    help="第一輪的預測檔：依每張影像的模組大小決定放大倍率（RESULTS.md §15.28）")
+    ap.add_argument("--target-eo", type=float, default=127.0, help="訓練集 EO 模組中位邊長（768 輸入上）")
+    ap.add_argument("--target-ir", type=float, default=184.0, help="訓練集 IR 模組中位邊長（768 輸入上）")
+    ap.add_argument("--max-imgsz", type=int, default=3072)
     a = ap.parse_args()
     files = sorted(glob.glob(a.images))
     model = YOLO(a.weights)
     out = {}
-    for s in range(0, len(files), 16):
-        batch = files[s:s + 16]
-        for f, r in zip(batch, model.predict(batch, imgsz=a.imgsz, conf=a.conf, device="mps",
+    # 每張影像的推論尺寸：預設全部 a.imgsz；--adaptive 時依第一輪的模組大小放大，
+    # 讓模組回到訓練時的大小（縮小 0.4 倍的驗證集：異常 F 0 → .94 / .91，§15.28）
+    size_of = {f: a.imgsz for f in files}
+    if a.adaptive:
+        first = json.load(open(a.adaptive))
+        bins = list(range(a.imgsz, a.max_imgsz + 1, 384))
+        for f in files:
+            dets = [d for d in first[os.path.abspath(f)] if d["c"] >= 0.5]
+            if not dets:
+                continue
+            w = cv2.imread(f, cv2.IMREAD_UNCHANGED).shape[1]
+            side = np.median([np.sqrt(cv2.contourArea(np.asarray(d["q"], np.float32))) for d in dets]) * a.imgsz / w
+            target = a.target_ir if "/IR/" in f else a.target_eo
+            want = a.imgsz * min(4.0, max(1.0, target / max(side, 1e-6)))
+            size_of[f] = min(bins, key=lambda b: abs(b - want))
+        from collections import Counter
+        print("推論尺寸分布：", dict(sorted(Counter(size_of.values()).items())), flush=True)
+    jobs = []
+    for sz in sorted(set(size_of.values())):
+        group = [f for f in files if size_of[f] == sz]
+        bs = max(1, int(16 * (a.imgsz / sz) ** 2))
+        jobs += [(group[i:i + bs], sz) for i in range(0, len(group), bs)]
+    done = 0
+    for batch, sz in jobs:
+        for f, r in zip(batch, model.predict(batch, imgsz=sz, conf=a.conf, device="mps",
                                              max_det=500, retina_masks=True, verbose=False)):
             dets = []
             if r.masks is not None:
@@ -66,14 +93,15 @@ def main():
                     if q is not None:
                         dets.append({"q": np.round(q, 2).tolist(), "c": round(float(c), 4), "k": int(k)})
             out[os.path.abspath(f)] = dets
-        print(f"{min(s + 16, len(files))}/{len(files)}", flush=True)
+        done += len(batch)
+        print(f"{done}/{len(files)}", flush=True)
     # ⚠️ MPS 在與訓練同時跑時會**靜默地**回傳 0 個框（RESULTS.md §15.21：300/1392 張）。
     #    這個資料集每張影像都有模組，空結果一定是出錯 → 單張重跑；還是空就中止。
     empty = [f for f in files if not out[os.path.abspath(f)]]
     if empty:
         print(f"⚠️ {len(empty)} 張影像 0 個框，逐張重跑……", flush=True)
         for f in empty:
-            r = model.predict([f], imgsz=a.imgsz, conf=a.conf, device="mps", max_det=500,
+            r = model.predict([f], imgsz=size_of[f], conf=a.conf, device="mps", max_det=500,
                               retina_masks=True, verbose=False)[0]
             dets = []
             if r.masks is not None:
