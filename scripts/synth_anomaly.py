@@ -88,13 +88,93 @@ def add_crack(img, poly, rng):
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+def palette_roundtrip(img, rng):
+    """灰階 IR → 隨機對比 → 假色色盤 → JPEG → 反查回灰階（模擬測試集 28.7% 的假色影像，§15.29）。"""
+    from pvvlm.palette import palettes, to_gray
+
+    g = img[..., 0].astype(np.float32)
+    fg = g > 12
+    lo = np.percentile(g[fg], rng.uniform(0, 10)) if fg.any() else 0
+    hi = np.percentile(g[fg], rng.uniform(95, 100)) if fg.any() else 255
+    g = np.clip((g - lo) / max(hi - lo, 1) * 255, 0, 255).astype(np.uint8)
+    names = sorted(palettes())
+    lut = palettes()[names[int(rng.integers(len(names)))]]
+    bgr = lut[g][..., ::-1].astype(np.uint8)
+    bgr[~fg] = 0
+    ok, enc = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(85, 96))])
+    gray, _, _ = to_gray(cv2.imdecode(enc, cv2.IMREAD_COLOR))
+    return np.repeat(gray[..., None], 3, 2)
+
+
+def add_hotspot_v2(img, poly, rng):
+    """較銳利、較亮的圓形熱斑（測試集的熱點多是遠景小模組上的圓形亮斑）。"""
+    side = np.sqrt(cv2.contourArea(poly))
+    cx, cy = rand_point(poly, rng)
+    r = max(1.2, side * rng.uniform(0.04, 0.15))
+    amp = rng.uniform(80, 180)
+    yy, xx = np.mgrid[0:img.shape[0], 0:img.shape[1]].astype(np.float32)
+    blob = np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * (r / 1.5) ** 2))
+    mask = np.zeros(img.shape[:2], np.uint8)
+    cv2.fillPoly(mask, [poly.astype(np.int32)], 1)
+    return np.clip(img.astype(np.float32) + (amp * blob * mask)[..., None], 0, 255).astype(np.uint8)
+
+
+def add_gradient(img, poly, rng):
+    """困難負樣本：大範圍、低亮度的漸層——仍是正常模組，讓模型分辨「熱斑」與「亮度不均」。"""
+    side = np.sqrt(cv2.contourArea(poly))
+    cx, cy = rand_point(poly, rng)
+    r = side * rng.uniform(0.3, 0.7)
+    amp = rng.uniform(10, 35)
+    yy, xx = np.mgrid[0:img.shape[0], 0:img.shape[1]].astype(np.float32)
+    blob = np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * r ** 2))
+    mask = np.zeros(img.shape[:2], np.uint8)
+    cv2.fillPoly(mask, [poly.astype(np.int32)], 1)
+    return np.clip(img.astype(np.float32) + (amp * blob * mask)[..., None], 0, 255).astype(np.uint8)
+
+
+def main_v2(a, rng):
+    """第二版：只合成 IR——色盤來回（60%）＋銳利圓形熱斑＋困難負樣本漸層。"""
+    src, dst = os.path.abspath(a.src), os.path.abspath(a.dst)
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(src, dst, symlinks=True)
+    n = {"hot": 0, "neg": 0, "pal": 0}
+    for f in sorted(os.listdir(f"{src}/images/train")):
+        stem = f[:-4]
+        if not stem.startswith("IR"):
+            continue
+        img = cv2.imread(f"{src}/images/train/{f}")
+        h, w = img.shape[:2]
+        labs = read_labels(f"{src}/labels/train/{stem}.txt", w, h)
+        normal = [i for i, (k, _) in enumerate(labs) if k == 0 and cv2.contourArea(_) > 64]
+        if len(normal) >= 2:
+            pick = rng.choice(normal, size=min(len(normal), int(rng.integers(2, 6))), replace=False)
+            nh = max(1, len(pick) // 2)
+            for i in pick[:nh]:
+                img = add_hotspot_v2(img, labs[i][1], rng); labs[i][0] = 2; n["hot"] += 1
+            for i in pick[nh:]:
+                img = add_gradient(img, labs[i][1], rng); n["neg"] += 1
+        if rng.random() < 0.6:
+            img = palette_roundtrip(img, rng); n["pal"] += 1
+        cv2.imwrite(f"{dst}/images/train/syn_{stem}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        with open(f"{dst}/labels/train/syn_{stem}.txt", "w") as fo:
+            for k, pts in labs:
+                xy = " ".join(f"{min(max(x / w, 0), 1):.6f} {min(max(y / h, 0), 1):.6f}" for x, y in pts)
+                fo.write(f"{k} {xy}\n")
+    with open(f"{dst}/data.yaml", "w") as fo:
+        fo.write(open(f"{src}/data.yaml").read().replace(src, dst))
+    print(f"v2 合成：熱斑 {n['hot']}、困難負樣本 {n['neg']}、色盤來回 {n['pal']} 張 → {dst}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", required=True)
     ap.add_argument("--dst", required=True)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--v2", action="store_true", help="第二版：只合成 IR（色盤來回＋圓形熱斑＋困難負樣本，§15.29）")
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
+    if a.v2:
+        return main_v2(a, rng)
     src, dst = os.path.abspath(a.src), os.path.abspath(a.dst)
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(src, dst, symlinks=True)
