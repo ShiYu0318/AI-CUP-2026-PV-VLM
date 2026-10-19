@@ -37,6 +37,8 @@ def main():
     ap.add_argument("--agree-conf", type=float, default=0.25)
     ap.add_argument("--hotspot", required=True)
     ap.add_argument("--no-dup-ir", action="store_true")
+    ap.add_argument("--hotspot-images", default=None,
+                    help="只保留這些影像的熱點：每行一個檔名（§15.38）")
     ap.add_argument("--crack-images", default=None,
                     help="只保留這些影像的裂痕：每行一個檔名（例如 test_001.jpg）；用來量裂痕分布在哪類影像（§15.37）")
     ap.add_argument("--out", required=True)
@@ -44,14 +46,17 @@ def main():
     mods, crk, hot = (json.load(open(p)) for p in (a.modules, a.crack, a.hotspot))
     agree = json.load(open(a.crack_agree)) if a.crack_agree else None
     allow = {l.strip() for l in open(a.crack_images) if l.strip()} if a.crack_images else None
+    allow_h = {l.strip() for l in open(a.hotspot_images) if l.strip()} if a.hotspot_images else None
     out, n = {}, {"panel": 0, "crack": 0, "hotspot": 0, "dropped_crack": 0}
     for k in mods:
         is_ir = "/IR/" in k
         H = [o for o in hot[k] if o["label"] == "hotspot"] if is_ir else []
+        if allow_h is not None and os.path.basename(k) not in allow_h:
+            H = []
         objs = []
         for o in mods[k]:
-            if is_ir and a.no_dup_ir and o["label"] == "hotspot":
-                continue
+            # 只有「最後真的送成熱點」的模組才不重複送 panel；被 --hotspot-images 濾掉的熱點模組
+            # 要退回 solar_panel，否則那片模組會從提交裡整個消失
             if is_ir and a.no_dup_ir and any(iou(o["points"], h["points"]) > .5 for h in H):
                 continue
             objs.append({"label": "solar_panel", "points": o["points"]})
