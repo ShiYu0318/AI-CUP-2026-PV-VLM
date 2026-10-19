@@ -37,10 +37,13 @@ def main():
     ap.add_argument("--agree-conf", type=float, default=0.25)
     ap.add_argument("--hotspot", required=True)
     ap.add_argument("--no-dup-ir", action="store_true")
+    ap.add_argument("--crack-images", default=None,
+                    help="只保留這些影像的裂痕：每行一個檔名（例如 test_001.jpg）；用來量裂痕分布在哪類影像（§15.37）")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     mods, crk, hot = (json.load(open(p)) for p in (a.modules, a.crack, a.hotspot))
     agree = json.load(open(a.crack_agree)) if a.crack_agree else None
+    allow = {l.strip() for l in open(a.crack_images) if l.strip()} if a.crack_images else None
     out, n = {}, {"panel": 0, "crack": 0, "hotspot": 0, "dropped_crack": 0}
     for k in mods:
         is_ir = "/IR/" in k
@@ -53,6 +56,9 @@ def main():
                 continue
             objs.append({"label": "solar_panel", "points": o["points"]})
         C = [o for o in crk[k] if o["label"] == "crack"] if not is_ir else []
+        if allow is not None and os.path.basename(k) not in allow:
+            n["dropped_crack"] += len(C)
+            C = []
         if agree is not None and C:
             path = os.path.abspath("data/test_set_norm/EO/image/" + os.path.basename(k))
             ref = [d["q"] for d in agree[path] if d.get("k") == 1 and d["c"] >= a.agree_conf]
