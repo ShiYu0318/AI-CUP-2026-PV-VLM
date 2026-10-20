@@ -195,3 +195,34 @@ def cv_splits(root, indices, k=4, seed=42, split=DEFAULT_SPLIT, tau=DEFAULT_TAU)
                   int(any(s.label == "hotspot" for s in S[(i, "IR")].shapes))) for i in indices}
     groups = scene_groups(list(indices), similarity_matrices(root, list(indices)), tau)
     return stratified_group_kfold_splits(list(indices), groups, strata, k=k, seed=seed)
+
+
+#: 官方 `train_groups.csv`（資料集補充檔）的 12 組 → 4 折。異常幾乎全集中在 G04（裂痕 310、熱點 216）、
+#: G02（遠景熱點 190）、G01（裂痕 34）、G03（中景熱點 31），所以每折把一個含異常的大組**整個**拿出來，
+#: 檢驗「沒看過這個場景時還抓不抓得到」（RESULTS.md §15.42）。
+OFFICIAL_FOLDS = (
+    ("G04",),                                  # F1：裂痕＋近拍熱點（H1／H4）
+    ("G02", "G06", "G08", "G09", "G12"),       # F2：遠景（熱點 H2）
+    ("G01", "G03"),                            # F3：近拍裂痕＋中景熱點（H3）
+    ("G05", "G07", "G10", "G11"),              # F4：其餘
+)
+GROUPS_CSV = os.path.join("data", "SolarDefectDataset_supplement", "train_groups.csv")
+
+
+def official_groups(path=GROUPS_CSV):
+    import csv
+
+    with open(path, encoding="utf-8") as f:
+        return {r["frame_id"]: r["group"] for r in csv.DictReader(f)}
+
+
+def official_cv_splits(indices, folds=OFFICIAL_FOLDS, path=GROUPS_CSV):
+    """依官方分組切 4 折：回傳 [(train, val), ...]，順序同 `OFFICIAL_FOLDS`。"""
+    grp = official_groups(path)
+    idx = sorted(indices)
+    out = []
+    for fold in folds:
+        va = [i for i in idx if grp[i] in fold]
+        tr = [i for i in idx if grp[i] not in fold]
+        out.append((tr, va))
+    return out

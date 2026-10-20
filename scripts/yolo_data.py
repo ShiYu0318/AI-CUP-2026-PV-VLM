@@ -23,6 +23,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fold", type=int, default=0)
     ap.add_argument("--all", action="store_true", help="全部影像都進訓練（產生測試提交用）")
+    ap.add_argument("--official-fold", type=int, default=None,
+                    help="改用官方 train_groups.csv 的第 K 折（scene.OFFICIAL_FOLDS，§15.42）")
     ap.add_argument("--classes", type=int, choices=[1, 3], default=1,
                     help="1 = 類別無關的模組；3 = solar_panel / crack / hotspot 直接偵測（§15.26）")
     a = ap.parse_args()
@@ -32,10 +34,16 @@ def main():
 
     root = "data/train_set"
     idx = list_indices(root)
-    tr, va = cv_splits(root, idx, k=4)[a.fold]
+    if a.official_fold is not None:
+        from pvvlm.scene import official_cv_splits
+
+        tr, va = official_cv_splits(idx)[a.official_fold]
+    else:
+        tr, va = cv_splits(root, idx, k=4)[a.fold]
     if a.all:
         tr = sorted(idx)
-    name = ("all" if a.all else f"fold{a.fold}") + ("_3cls" if a.classes == 3 else "")
+    base = f"of{a.official_fold}" if a.official_fold is not None else f"fold{a.fold}"
+    name = ("all" if a.all else base) + ("_3cls" if a.classes == 3 else "")
     cls_of = {"solar_panel": 0, "crack": 1, "hotspot": 2}
     out = os.path.abspath(f"cache/yolo/{name}")
     shutil.rmtree(out, ignore_errors=True)
