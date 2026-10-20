@@ -22,6 +22,7 @@ numpy==2.4.4
 opencv-python==4.13.0.92
 packaging==26.3
 pluggy==1.6.0
+-e git+https://github.com/ShiYu0318/AI-CUP-2026-PV-VLM.git@372a5c988561fdb1a4a21cf8f3362563a1e65af2#egg=pvvlm
 Pygments==2.21.0
 pytest==9.1.1
 PyYAML==6.0.3
@@ -31,6 +32,7 @@ safetensors==0.7.0
 scikit-learn==1.8.0
 scipy==1.17.1
 setuptools==84.0.0
+shapely==2.2.0
 shellingham==1.5.4
 sympy==1.14.0
 threadpoolctl==3.7.0
