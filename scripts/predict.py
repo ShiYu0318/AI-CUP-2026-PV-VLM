@@ -54,20 +54,24 @@ def production_variant(state_path=STATE_PATH):
     return FALLBACK_VARIANT
 
 
+#: 官方 evaluation kit（2026-10-12 發布）：test_images.csv 與 make_submission.py 都以這裡為準
+KIT_DIR = os.environ.get("PVVLM_KIT_DIR", os.path.join("data", "author-kit_1012"))
+
+
 def load_test_keys(test_dir):
     """回傳提交檔的 key 清單，以及這份清單的來源。
 
-    優先讀官方的 `test_images.csv`（key 必須與它**完全一致**）。
+    優先讀官方 kit 的 `test_images.csv`（key 必須與它**完全一致**），其次是測試集資料夾裡的。
 
     ⚠️ 2026-10-07 實際發布的測試集**沒有附 `test_images.csv`**，只有
        `EO/image/*.jpg` 與 `IR/image/*.jpg`。這時改從資料夾建 key，
        格式照官方 `sample_submission.json`：`test/{EO|IR}/image/<檔名>`。
        這是**推論出來的**格式——若之後拿到官方 csv，以 csv 為準。
     """
-    p = os.path.join(test_dir, "test_images.csv")
-    if os.path.exists(p):
-        with open(p, encoding="utf-8") as f:
-            return [r["filename"] for r in csv.DictReader(f)], p
+    for p in (os.path.join(KIT_DIR, "test_images.csv"), os.path.join(test_dir, "test_images.csv")):
+        if os.path.exists(p):
+            with open(p, encoding="utf-8") as f:
+                return [r["filename"] for r in csv.DictReader(f)], p
     keys = []
     for m in ("EO", "IR"):
         d = os.path.join(test_dir, m, "image")
@@ -204,9 +208,9 @@ def main():
     print(f"已寫出 {args.out}：{len(sub)} 張圖、{n_obj} 個物件（異常 {n_an}）"
           f"、{os.path.getsize(args.out) / 1e6:.2f} MB")
 
-    # ⚠️ 官方檢查工具實際發布在**訓練集**旁（data/train_set/make_submission.py），
-    #    不在測試集旁。兩處都找。
-    cands = [os.path.join(args.test_dir, "make_submission.py"),
+    # 官方 kit 的檢查工具優先；kit 發布前的版本附在訓練集旁（data/train_set/make_submission.py）
+    cands = [os.path.join(KIT_DIR, "make_submission.py"),
+             os.path.join(args.test_dir, "make_submission.py"),
              os.path.join(args.train_root, "make_submission.py")]
     checker = next((c for c in cands if os.path.exists(c)), None)
     if checker:

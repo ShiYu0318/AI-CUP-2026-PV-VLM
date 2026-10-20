@@ -32,14 +32,25 @@ Data Generation, and Multimodal Vision-Language Models (VLMs)*
 ### 評分
 
 ```
-F1 = 0.7 × F1_TIoU + 0.3 × F1_TEXT
+score = 0.7 × F1_TIoU + 0.3 × F1_TEXT
 ```
 
-- **F1_TIoU（70%）**：預測多邊形與標註多邊形的重疊程度，同時考量漏檢、重複偵測與多餘偵測，
-  涵蓋正常與各異常類別
-- **F1_TEXT（30%）**：根因文字的 BERTScore，只針對完成實例配對的異常區域評分
+- **F1_TIoU（70%）**：`solar_panel`、`hotspot`、`crack` 三類各自計算 F1 後取平均。
+  每個框依與標準答案的重疊程度給部分分數，框太大、蓋到相鄰模組會被扣分；
+  同一個標準答案上的重複框只計一個，其餘仍計入分母
+- **F1_TEXT（30%）**：只對「同影像、同類別、IoU ≥ 0.5」配對成功的異常計分。
+  每個異常屬於一個（不公開的）成因類別，reason 與該類別參考描述的 BERTScore 取最高值；
+  各成因類別先平均、再取調和平均，因此**任一成因類別完全沒有配對成功時，文字分為 0**
 
-細節以主辦單位公布的官方評測程式為準。
+完整公式見官方 evaluation kit 的 README（第 5～7 節）。
+
+### 賽制
+
+| 項目 | 內容 |
+|---|---|
+| Public Leaderboard | 測試集的一部分影像；每日最多上傳 3 次；**不納入最終排名** |
+| Private Leaderboard | 測試集的另一部分影像；2026/12/01～12/04 開放，每日最多上傳 3 次 |
+| 最終排名 | Private 截止前的**最後一次**有效提交，並經程式碼與技術文件審查 |
 
 ### 提交格式
 
@@ -60,7 +71,7 @@ F1 = 0.7 × F1_TIoU + 0.3 × F1_TEXT
 - `reason`：異常類別必填，`solar_panel` 會被忽略
 - 沒有信心分數欄位：所有送出的物件都計入精確率的分母
 
-官方的格式檢查工具隨資料集發布（`make_submission.py --check`）。
+官方的格式檢查工具在 evaluation kit 中（`make_submission.py --check`）。
 
 ---
 
@@ -128,8 +139,10 @@ PIP_USER=0 .venv-yolo/bin/pip install -r repro/requirements.yolo.lock.txt
 
 ```
 data/
-  train_set/      官方訓練集（含 make_submission.py）
-  test_set/       官方測試集
+  train_set/                       官方訓練集
+  test_set/                        官方測試集
+  author-kit_1012/                 官方 evaluation kit（test_images.csv、make_submission.py、評分說明）
+  SolarDefectDataset_supplement/   資料集補充說明與 train_groups.csv（訓練影格的場景分組）
 ```
 
 ### 常用指令
