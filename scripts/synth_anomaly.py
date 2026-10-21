@@ -165,14 +165,36 @@ def main_v2(a, rng):
     print(f"v2 合成：熱斑 {n['hot']}、困難負樣本 {n['neg']}、色盤來回 {n['pal']} 張 → {dst}")
 
 
+def main_palette(a, rng):
+    """只做色盤來回：每張 IR 訓練影像多一份假色→反查的版本，標註原樣（§15.43：合成熱點斑反而有害）。"""
+    src, dst = os.path.abspath(a.src), os.path.abspath(a.dst)
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(src, dst, symlinks=True)
+    n = 0
+    for f in sorted(os.listdir(f"{src}/images/train")):
+        stem = f[:-4]
+        if not stem.startswith("IR"):
+            continue
+        img = palette_roundtrip(cv2.imread(f"{src}/images/train/{f}"), rng)
+        cv2.imwrite(f"{dst}/images/train/pal_{stem}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        shutil.copy(f"{src}/labels/train/{stem}.txt", f"{dst}/labels/train/pal_{stem}.txt")
+        n += 1
+    with open(f"{dst}/data.yaml", "w") as fo:
+        fo.write(open(f"{src}/data.yaml").read().replace(src, dst))
+    print(f"色盤來回：{n} 張 IR → {dst}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", required=True)
     ap.add_argument("--dst", required=True)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--v2", action="store_true", help="第二版：只合成 IR（色盤來回＋圓形熱斑＋困難負樣本，§15.29）")
+    ap.add_argument("--palette-only", action="store_true", help="只做色盤來回、不合成熱點（§15.43）")
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
+    if a.palette_only:
+        return main_palette(a, rng)
     if a.v2:
         return main_v2(a, rng)
     src, dst = os.path.abspath(a.src), os.path.abspath(a.dst)
