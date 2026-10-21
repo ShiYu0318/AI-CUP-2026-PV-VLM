@@ -12,7 +12,7 @@
 - palette  IR 做色盤來回（隨機對比 → inferno/hot/gnuplot2 → JPEG → 反查回灰階），模擬測試集 28.7% 的假色 IR
 - zoom     影像縮成 0.4 倍貼在黑色畫布，模擬遠景（`scripts/zoomval.py` 同樣作法）
 
-轉成提交格式時套用與正式提交相同的規則（`predictions_to_submission`）：
+轉成提交格式時套用與正式提交**同一份**規則（`src/pvvlm/postprocess.py`）：
 信心門檻、EO 不送熱點／IR 不送裂痕、異常與 panel 重疊（IoU > .5）時刪 panel、
 放大倍率 > `max_crack_scale` 的影像不送裂痕（訓練集的遠景組完全沒有裂痕標註）、依跨模態規則指定成因句。
 文字分：成因類別 = `scripts/reason_groups.py` 的 6 群，參考描述 = 訓練集該群的句子（只是近似，kit 第 10.3 節）。
@@ -32,8 +32,6 @@ import numpy as np
 sys.path.insert(0, "scripts")
 
 OUT = "cache/ocv"
-LABELS = {0: "solar_panel", 1: "crack", 2: "hotspot"}
-TARGET_SIDE = {"EO": 127.0, "IR": 184.0}  # 訓練集模組中位邊長（768 輸入上），與 yolo_predict --adaptive 相同
 
 
 def fold_dir(fold, variant):
@@ -82,44 +80,6 @@ def make(a):
         print(f"of{a.fold} {variant}：{len(gt)} 張 → {d}")
 
 
-def _scale(dets, w, modality, conf=0.5):
-    """與 yolo_predict --adaptive 相同的放大倍率估計（第一輪 768 的模組中位邊長）。"""
-    ds = [d for d in dets if d["c"] >= conf]
-    if not ds:
-        return 1.0
-    side = np.median([np.sqrt(cv2.contourArea(np.asarray(d["q"], np.float32))) for d in ds]) * 768 / w
-    return TARGET_SIDE[modality] / max(side, 1e-6)
-
-
-def predictions_to_submission(pred, first, widths, panel_conf=0.5, anom_conf=0.25, max_crack_scale=2.5):
-    """YOLO 預測（key = "EO_idx" / "IR_idx"）→ 提交格式的物件，套用正式提交的所有規則。"""
-    from assign_reasons import PANEL_SPLIT, SENT
-
-    from pvvlm.geometry import iou
-
-    sub = {}
-    for k, dets in pred.items():
-        m = k.split("_", 1)[0]
-        keep = [d for d in dets if d["c"] >= (anom_conf if d.get("k", 0) else panel_conf)]
-        keep = [d for d in keep if not (m == "EO" and d.get("k") == 2) and not (m == "IR" and d.get("k") == 1)]
-        if m == "EO" and _scale(first[k], widths[k], m) > max_crack_scale:
-            keep = [d for d in keep if d.get("k") != 1]
-        anom = [d for d in keep if d.get("k", 0)]
-        keep = [d for d in keep if d.get("k", 0) or not any(iou(d["q"], x["q"]) > .5 for x in anom)]
-        sub[k] = [{"label": LABELS[d.get("k", 0)], "points": d["q"]} for d in keep]
-    for k, objs in sub.items():  # 依跨模態規則指定成因句（scripts/assign_reasons.py 的規則）
-        m, i = k.split("_", 1)
-        other = sub.get(("IR_" if m == "EO" else "EO_") + i, [])
-        for o in objs:
-            if o["label"] == "crack":
-                o["reason"] = SENT["C1" if any(x["label"] == "hotspot" for x in other) else "C2"]
-            elif o["label"] == "hotspot":
-                panels = sum(x["label"] in ("solar_panel", "hotspot") for x in objs)
-                g = "H1" if any(x["label"] == "crack" for x in other) else ("H2" if panels >= PANEL_SPLIT else "H3")
-                o["reason"] = SENT[g]
-    return sub
-
-
 def text_scorer():
     """reason × 成因類別 → s：以訓練集該群句子為參考描述，官方尺（第 8 層＋rescale）取最高值。結果快取。"""
     from reason_groups import B8
@@ -147,7 +107,12 @@ def score(a):
     first = {os.path.basename(k)[:-4]: v for k, v in json.load(open(f"{d}/pred768.json")).items()}
     pred = {os.path.basename(k)[:-4]: v for k, v in json.load(open(f"{d}/pred_ad.json")).items()}
     widths = {k: cv2.imread(f"{d}/{k}.jpg", cv2.IMREAD_UNCHANGED).shape[1] for k in pred}
-    sub = predictions_to_submission(pred, first, widths, a.panel_conf, a.anom_conf, a.max_crack_scale)
+    from pvvlm.postprocess import build
+
+    sub = build(pred, first, widths,
+                pair_of=lambda k: ("IR_" if k.startswith("EO_") else "EO_") + k.split("_", 1)[1],
+                modality_of=lambda k: k.split("_", 1)[0],
+                panel_conf=a.panel_conf, anom_conf=a.anom_conf, max_crack_scale=a.max_crack_scale)
     ts, cat_of = text_scorer()
     for objs in gt.values():
         for o in objs:
