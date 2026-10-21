@@ -86,3 +86,29 @@ def to_gray(bgr):
     gray = cube[q[..., 0], q[..., 1], q[..., 2]].astype(np.uint8)
     gray[bgr.max(2) <= 12] = 0
     return gray, name, err
+
+
+#: 訓練集 IR 前景（> 12）的 p5 / p50 / p95（各張中位；RESULTS.md §15.44）
+TRAIN_IR_PCT = (97.0, 164.0, 204.0)
+
+
+def match_intensity(gray, ref=TRAIN_IR_PCT):
+    """假色反查後的灰階 IR → 前景分位數對齊到訓練集（分段線性；背景維持 0）。
+
+    為什麼（§15.44）：測試集的假色 IR 反查後前景 p5 / p50 / p95 = 105 / 203 / 255（訓練集 97 / 164 / 204），
+    整體偏亮、分布拉寬、最亮的 5% 飽和——相機輸出假色時自動拉伸了溫度範圍。熱點正是最亮的部分，
+    會和偏亮的正常模組一起被壓在 255。這裡只把可還原的部分（整體亮度與寬度）拉回訓練集的範圍。
+    """
+    import numpy as np
+
+    g = gray.astype(np.float32)
+    fg = g > 12
+    if fg.sum() < 500:
+        return gray
+    p5, p50, p95 = np.percentile(g[fg], [5, 50, 95])
+    if not (p5 < p50 < p95):
+        return gray
+    top = ref[2] + (255 - p95) * (ref[2] - ref[1]) / max(p95 - p50, 1e-6)
+    out = np.interp(g, [0, p5, p50, p95, 255], [0, ref[0], ref[1], ref[2], min(255.0, top)])
+    out[~fg] = 0
+    return np.clip(out, 0, 255).astype(np.uint8)

@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")/.."
 k=$1; W=$2; P=${3:-of}; T=${4:-}
-for v in orig palette zoom; do
+for v in ${VARIANTS:-orig palette zoom}; do
   d=cache/ocv/$P$k/$v; [ -n "$T" ] && { mkdir -p "$d/$T"; o="$d/$T"; } || o="$d"
   img="$d/*.jpg"
   .venv-yolo/bin/python scripts/yolo_predict.py --weights "$W" --images "$img" --out "$o/pred768.json" | grep -E "❌|→"
