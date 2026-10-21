@@ -34,8 +34,9 @@ sys.path.insert(0, "scripts")
 OUT = "cache/ocv"
 
 
-def fold_dir(fold, variant):
-    return os.path.abspath(f"{OUT}/of{fold}/{variant}")
+def fold_dir(fold, variant, split="official"):
+    """official：官方 12 組切的 4 折（cache/ocv/of*）；scene：我們的細分場景分組 τ=.90（cache/ocv/sc*，§15.43）。"""
+    return os.path.abspath(f"{OUT}/{'of' if split == 'official' else 'sc'}{fold}/{variant}")
 
 
 def make(a):
@@ -46,10 +47,15 @@ def make(a):
 
     root = "data/train_set"
     idx = list_indices(root)
-    _, va = official_cv_splits(idx)[a.fold]
+    if a.split == "official":
+        _, va = official_cv_splits(idx)[a.fold]
+    else:
+        from pvvlm.scene import cv_splits
+
+        _, va = cv_splits(root, idx, k=4)[a.fold]
     rng = np.random.default_rng(a.fold)
     for variant in ("orig", "palette", "zoom"):
-        d = fold_dir(a.fold, variant)
+        d = fold_dir(a.fold, variant, a.split)
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
         gt = {}
@@ -77,7 +83,7 @@ def make(a):
                                    "points": (np.array(s.points) * scale + off).tolist(),
                                    "reason": s.reason} for s in shapes]
         json.dump(gt, open(f"{d}/gt.json", "w"), ensure_ascii=False)
-        print(f"of{a.fold} {variant}：{len(gt)} 張 → {d}")
+        print(f"{a.split}{a.fold} {variant}：{len(gt)} 張 → {d}")
 
 
 def text_scorer():
@@ -102,10 +108,11 @@ def text_scorer():
 def score(a):
     from pvvlm.official_score import evaluate
 
-    d = fold_dir(a.fold, a.variant)
+    d = fold_dir(a.fold, a.variant, a.split)
+    pd = os.path.join(d, a.tag) if a.tag else d
     gt = json.load(open(f"{d}/gt.json"))
-    first = {os.path.basename(k)[:-4]: v for k, v in json.load(open(f"{d}/pred768.json")).items()}
-    pred = {os.path.basename(k)[:-4]: v for k, v in json.load(open(f"{d}/pred_ad.json")).items()}
+    first = {os.path.basename(k)[:-4]: v for k, v in json.load(open(f"{pd}/pred768.json")).items()}
+    pred = {os.path.basename(k)[:-4]: v for k, v in json.load(open(f"{pd}/pred_ad.json")).items()}
     widths = {k: cv2.imread(f"{d}/{k}.jpg", cv2.IMREAD_UNCHANGED).shape[1] for k in pred}
     from pvvlm.postprocess import build
 
@@ -120,7 +127,7 @@ def score(a):
                 o["category"] = cat_of.get(o["reason"])
     r = evaluate(gt, sub, text_score=ts)
     pc = r["per_class"]
-    line = (f"of{a.fold} {a.variant:7s} 總分 {r['score']:.4f}｜TIoU {r['F1_TIoU']:.4f}"
+    line = (f"{a.split}{a.fold} {a.tag or '':10s} {a.variant:7s} 總分 {r['score']:.4f}｜TIoU {r['F1_TIoU']:.4f}"
             f"（panel {pc['solar_panel']['F1']:.3f}、crack {pc['crack']['F1']:.3f}[{pc['crack']['n_gt']}/{pc['crack']['n_pred']}]"
             f"、hotspot {pc['hotspot']['F1']:.3f}[{pc['hotspot']['n_gt']}/{pc['hotspot']['n_pred']}]）"
             f"｜TEXT {r['F1_TEXT']:.3f}（raw {r['raw']:.3f}，{ {k: round(v, 2) for k, v in r['m_k'].items()} }）")
@@ -132,7 +139,10 @@ def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
     m = sp.add_parser("make"); m.add_argument("--fold", type=int, required=True)
+    m.add_argument("--split", choices=["official", "scene"], default="official")
     s = sp.add_parser("score"); s.add_argument("--fold", type=int, required=True)
+    s.add_argument("--split", choices=["official", "scene"], default="official")
+    s.add_argument("--tag", default="", help="預測存在 <版本>/<tag>/ 底下（同一組驗證影像比較多個權重）")
     s.add_argument("--variant", default="orig", choices=["orig", "palette", "zoom"])
     s.add_argument("--panel-conf", type=float, default=0.5)
     s.add_argument("--anom-conf", type=float, default=0.25)
