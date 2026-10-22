@@ -24,12 +24,25 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", required=True)
     ap.add_argument("--donor", required=True)
-    ap.add_argument("--label", required=True, choices=["crack", "hotspot"])
+    ap.add_argument("--label", required=True, choices=["crack", "hotspot", "solar_panel"])
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     base, donor = json.load(open(a.base)), json.load(open(a.donor))
     assert set(base) == set(donor), "兩份提交的影像不同"
     n_rel = n_del = n_add = 0
+    if a.label == "solar_panel":
+        # 換 panel（§15.49）：保留底稿的異常框，panel 改用 donor 的，並去掉與異常框重疊（IoU > .5）的 donor panel
+        for k in base:
+            anom = [o for o in base[k] if o["label"] != "solar_panel"]
+            give = [o for o in donor[k] if o["label"] == "solar_panel"
+                    and not any(iou(o["points"], x["points"]) > 0.5 for x in anom)]
+            n_del += sum(o["label"] == "solar_panel" for o in base[k])
+            n_add += len(give)
+            base[k] = give + anom
+        with open(a.out, "w") as f:
+            json.dump(base, f, ensure_ascii=False)
+        print(f"solar_panel：底稿移除 {n_del}、加入 donor {n_add} → {a.out}")
+        return
     for k in base:
         give = [o for o in donor[k] if o["label"] == a.label]
         out = []
