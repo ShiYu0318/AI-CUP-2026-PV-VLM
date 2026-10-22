@@ -143,7 +143,7 @@ def main():
     s = sp.add_parser("score"); s.add_argument("--fold", type=int, required=True)
     s.add_argument("--split", choices=["official", "scene"], default="official")
     s.add_argument("--tag", default="", help="預測存在 <版本>/<tag>/ 底下（同一組驗證影像比較多個權重）")
-    s.add_argument("--variant", default="orig", choices=["orig", "palette", "zoom", "palnorm"])
+    s.add_argument("--variant", default="orig", choices=["orig", "palette", "zoom", "palnorm", "palette2"])
     s.add_argument("--panel-conf", type=float, default=0.5)
     s.add_argument("--anom-conf", type=float, default=0.25)
     s.add_argument("--max-crack-scale", type=float, default=2.5)

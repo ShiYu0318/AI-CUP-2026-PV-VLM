@@ -106,6 +106,33 @@ def palette_roundtrip(img, rng):
     return np.repeat(gray[..., None], 3, 2)
 
 
+def palette_testlike(img, rng):
+    """與測試集真實假色 IR 統計對得上的模擬（§15.46）：亮度整體往上推、最亮的部分截斷在 255。
+
+    測試集假色反查後前景 p5 / p50 / p95 = 107 / 203 / 255、飽和（≥ 250）約 12%；
+    由訓練集分位數 97 / 164 / 204 反推 ≈「亮度 × 1.43 − 32、截斷」。這裡隨機取斜率 1.4～1.9、
+    目標中位 190～215，再經假色色盤、JPEG、反查回灰階。
+    （舊的 `palette_roundtrip` 是往兩邊拉伸，模擬出的 p5 / p50 / p95 = 36 / 159 / 246、飽和 3.6%，與測試集不符。）
+    """
+    from pvvlm.palette import palettes, to_gray
+
+    g = img[..., 0].astype(np.float32)
+    fg = g > 12
+    if fg.sum() < 500:
+        return img
+    p50 = np.percentile(g[fg], 50)
+    slope, target = rng.uniform(1.4, 1.9), rng.uniform(190, 215)
+    g2 = np.clip((g - p50) * slope + target, 0, 255).astype(np.uint8)
+    names = sorted(palettes())
+    lut = palettes()[names[int(rng.integers(len(names)))]]
+    bgr = lut[g2][..., ::-1].astype(np.uint8)
+    bgr[~fg] = 0
+    ok, enc = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(85, 96))])
+    gray, _, _ = to_gray(cv2.imdecode(enc, cv2.IMREAD_COLOR))
+    gray[~fg] = 0
+    return np.repeat(gray[..., None], 3, 2)
+
+
 def add_hotspot_v2(img, poly, rng):
     """較銳利、較亮的圓形熱斑（測試集的熱點多是遠景小模組上的圓形亮斑）。"""
     side = np.sqrt(cv2.contourArea(poly))
@@ -175,7 +202,8 @@ def main_palette(a, rng):
         stem = f[:-4]
         if not stem.startswith("IR"):
             continue
-        img = palette_roundtrip(cv2.imread(f"{src}/images/train/{f}"), rng)
+        fn = palette_testlike if a.testlike else palette_roundtrip
+        img = fn(cv2.imread(f"{src}/images/train/{f}"), rng)
         cv2.imwrite(f"{dst}/images/train/pal_{stem}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
         shutil.copy(f"{src}/labels/train/{stem}.txt", f"{dst}/labels/train/pal_{stem}.txt")
         n += 1
@@ -191,6 +219,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--v2", action="store_true", help="第二版：只合成 IR（色盤來回＋圓形熱斑＋困難負樣本，§15.29）")
     ap.add_argument("--palette-only", action="store_true", help="只做色盤來回、不合成熱點（§15.43）")
+    ap.add_argument("--testlike", action="store_true", help="色盤來回改用與測試集統計對得上的模擬（§15.46）")
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
     if a.palette_only:
