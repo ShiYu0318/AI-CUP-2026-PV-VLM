@@ -80,7 +80,7 @@ shasum -a 256 /tmp/re.json               # 前 8 碼應與該列的 sha256_8 相
 
 | 放置位置 | 內容 |
 |---|---|
-| `data/author-kit_1012/` | `test_images.csv`、`make_submission.py`、`README.md`（正式評分公式）、`sample_submission.json` |
+| `data/evaluation_kit/` | `test_images.csv`、`make_submission.py`、`README.md`（正式評分公式）、`sample_submission.json` |
 | `data/SolarDefectDataset_supplement/` | 資料集說明、`train_groups.csv`（訓練影格的場景分組） |
 
 `scripts/predict.py` 會優先使用 kit 的 `test_images.csv` 與 `make_submission.py`（可用 `PVVLM_KIT_DIR` 改位置）。

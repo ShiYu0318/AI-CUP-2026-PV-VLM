@@ -1,4 +1,4 @@
-"""官方評分的逐條實作（evaluation kit README 第 5～7 節，`data/author-kit_1012/README.md`）。
+"""官方評分的逐條實作（evaluation kit README 第 5～7 節，`data/evaluation_kit/README.md`）。
 
 與 `scoring.py`（依 CVPR 2019 重建的 TIoU）不同，這裡**完全照 kit 的文字**：
 

@@ -135,13 +135,13 @@ PIP_USER=0 .venv-yolo/bin/pip install -r repro/requirements.yolo.lock.txt
 
 ### 資料放置
 
-官方資料解壓到 `data/`：
+訓練集、測試集、evaluation kit 與資料集補充檔都從[競賽頁的上傳／下載區](https://www.aidea-web.tw/topic/3c8ec48b-0dff-4b14-9b5e-d91bbb98c699?focus=upload)取得，解壓到 `data/`：
 
 ```
 data/
   train_set/                       官方訓練集
   test_set/                        官方測試集
-  author-kit_1012/                 官方 evaluation kit（test_images.csv、make_submission.py、評分說明）
+  evaluation_kit/                  官方 evaluation kit（test_images.csv、make_submission.py、評分說明）
   SolarDefectDataset_supplement/   資料集補充說明與 train_groups.csv（訓練影格的場景分組）
 ```
 
@@ -188,7 +188,6 @@ data/
 ## 致謝
 
 - 官方 Baseline：[aicup_tutorial code.zip](https://www.aicup.tw/_files/archives/7fbdbf_18b591dc78024ea69c3e775c3e1f838c.zip?dn=aicup_tutorial%20code.zip)
-- 定位分的重建參考 [Yuliang-Liu/TIoU-metric](https://github.com/Yuliang-Liu/TIoU-metric)（CVPR 2019）
 - 使用 [Ultralytics YOLO](https://github.com/ultralytics/ultralytics)、
   [DINOv2](https://github.com/facebookresearch/dinov2)、
   [bert_score](https://github.com/Tiiiger/bert_score)

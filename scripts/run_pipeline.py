@@ -25,7 +25,7 @@ import sys
 
 import cv2
 
-KIT = os.environ.get("PVVLM_KIT_DIR", os.path.join("data", "author-kit_1012"))
+KIT = os.environ.get("PVVLM_KIT_DIR", os.path.join("data", "evaluation_kit"))
 YOLO_PY = os.path.join(".venv-yolo", "bin", "python")
 
 

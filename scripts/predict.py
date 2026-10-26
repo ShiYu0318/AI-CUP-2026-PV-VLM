@@ -55,7 +55,7 @@ def production_variant(state_path=STATE_PATH):
 
 
 #: 官方 evaluation kit（2026-10-12 發布）：test_images.csv 與 make_submission.py 都以這裡為準
-KIT_DIR = os.environ.get("PVVLM_KIT_DIR", os.path.join("data", "author-kit_1012"))
+KIT_DIR = os.environ.get("PVVLM_KIT_DIR", os.path.join("data", "evaluation_kit"))
 
 
 def load_test_keys(test_dir):
