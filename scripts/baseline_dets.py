@@ -2,6 +2,10 @@
 
     .venv-repro/bin/python scripts/baseline_dets.py --labels cache/bl/det/IR_lut/labels --modality IR --out cache/bl/IR_lut.json
 
+來源：AI CUP 2026 官方 Baseline（競賽頁下載，解壓到 `baseline/`，不在 repo 裡）；偵測器是其中的
+PRB-FPN／YOLOv7（GPL-3.0，`baseline/prb/LICENSE.md`）。本腳本不包含它的程式碼，只讀 `detect.py --save-txt` 的輸出檔。
+重現步驟見 `repro/README.md`「官方 Baseline」。
+
 txt 每行：類別 中心x 中心y 寬 高 信心（都是 0～1 的比例）；類別順序取自官方權重：0 crack、1 hotspot、2 solar_panel。
 輸出 {"test/<M>/image/<檔名>": [{"label", "points"（四角）, "c"}...]}，key 與官方 test_images.csv 相同。
 """

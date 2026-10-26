@@ -85,3 +85,23 @@ shasum -a 256 /tmp/re.json               # 前 8 碼應與該列的 sha256_8 相
 
 `scripts/predict.py` 會優先使用 kit 的 `test_images.csv` 與 `make_submission.py`（可用 `PVVLM_KIT_DIR` 改位置）。
 kit 的 `test_images.csv` 與先前從資料夾推得的 `cache/test_images.inferred.csv` 內容與順序完全相同，只差換行字元。
+
+## 官方 Baseline（比較實驗用，2026-10-23 取得）
+
+| 放置位置 | 內容 | 授權 |
+|---|---|---|
+| `baseline/`（競賽頁下載的官方 Baseline 壓縮檔） | 程式、PRB-FPN 偵測器權重 `prb/runs/train/pv/weights/best.pt`、微調過的 Qwen 根因模型 | `prb/` GPL-3.0；`weights/qwen_reason/` Apache-2.0（衍生自 Qwen2.5-0.5B-Instruct） |
+
+不在 repo 裡（`.gitignore`）。比較實驗的重現步驟：
+
+```bash
+python3.13 -m venv .venv-baseline
+PIP_USER=0 .venv-baseline/bin/pip install torch torchvision numpy opencv-python pyyaml scipy tqdm pandas seaborn matplotlib einops pillow requests
+.venv-baseline/bin/python baseline/tools/ir_gray.py --images data/test_set/IR/image --out cache/bl/IR_lum
+cd baseline/prb && ../../.venv-baseline/bin/python detect.py --weights runs/train/pv/weights/best.pt \
+    --source <影像資料夾> --img-size 1280 --conf-thres 0.05 --iou-thres 0.45 \
+    --save-txt --save-conf --nosave --no-trace --device cpu --project ../../cache/bl/det --name <EO|IR_lum|IR_lut>
+.venv-repro/bin/python scripts/baseline_dets.py --labels cache/bl/det/<名稱>/labels --modality <EO|IR> --out cache/bl/<名稱>.json
+```
+
+結果與分析：本機 `docs/08-官方Baseline比較.md`、`docs/RESULTS.md` §15.50～§15.52。
