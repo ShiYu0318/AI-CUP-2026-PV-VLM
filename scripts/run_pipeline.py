@@ -2,8 +2,8 @@
 
     # 單一模型
     .venv-repro/bin/python scripts/run_pipeline.py --weights cache/weights/<三類 YOLO>.pt --note "說明"
-    # 配方：各類別各自取最佳來源（例如 recipes/s043.json 重現 S043）
-    .venv-repro/bin/python scripts/run_pipeline.py --recipe recipes/s043.json --note "說明"
+    # 配方：各類別各自取最佳來源（例如 repro/recipes/s043.json 重現 S043）
+    .venv-repro/bin/python scripts/run_pipeline.py --recipe repro/recipes/s043.json --note "說明"
 
 配方的組成（`postprocess.compose`）：
 - panel：panel 模型 `build()` 後的 solar_panel，去掉與最終異常框重疊的
@@ -93,7 +93,7 @@ def dino_hotspots(src, device, norm_dir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--weights", default=None, help="單一模型模式")
-    ap.add_argument("--recipe", default=None, help="配方模式（recipes/*.json）")
+    ap.add_argument("--recipe", default=None, help="配方模式（repro/recipes/*.json）")
     ap.add_argument("--test-dir", default=os.path.join("data", "test_set"))
     ap.add_argument("--norm-dir", default=os.path.join("data", "test_set_norm"))
     ap.add_argument("--panel-conf", type=float, default=None)

@@ -10,7 +10,7 @@
 4. 異常與 solar_panel 重疊（IoU > .5）時刪 panel（kit 第 4 節：異常模組不會再標 solar_panel）
 5. 成因句：依跨模態情境逐一指定（`SENT`、kit 第 7 節的成因類別調和平均）
 
-多來源組合（`compose`）：各類別各自取最佳來源（`recipes/*.json`、`scripts/run_pipeline.py --recipe`）。
+多來源組合（`compose`）：各類別各自取最佳來源（`repro/recipes/*.json`、`scripts/run_pipeline.py --recipe`）。
 """
 from __future__ import annotations
 

@@ -13,7 +13,7 @@ from .pipeline import Pipeline
 def _yolo_dinoctx_L3(root, train_indices, seed=0):
     """**YOLO26-seg** 切模組 ＋ DINOv2-small＋同圖對照判異常（RESULTS.md §15.16）。
 
-    S043 的熱點來源之一（`recipes/s043.json` 的 dino 來源）。
+    S043 的熱點來源之一（`repro/recipes/s043.json` 的 dino 來源）。
     標註框、場景分組 CV（`scripts/dinoexp.py`，已移除）：同圖對照讓熱點 AUC 0.912 → 0.977——
     熱點的定義就是「比同一張圖裡其他模組熱」。
 

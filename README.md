@@ -108,9 +108,9 @@ scripts/            指令列工具
   envcheck.py         驗證環境是否逐位元可重現
   …                   其餘為輔助與分析用的腳本
 
-recipes/            配方：各類別各自取哪個模型（給 run_pipeline.py --recipe）
 tests/              單元測試
-repro/              重現所需的資訊（套件版本、資料清單、模型版本、commit 對照）
+repro/              重現所需的資訊（套件版本、資料清單、模型版本、訓練參數、commit 對照）
+  recipes/            配方：各類別各自取哪個模型（給 run_pipeline.py --recipe）
 ```
 
 ### 環境
@@ -165,7 +165,7 @@ data/
 .venv-yolo/bin/python scripts/yolo_predict.py --weights <權重> --images '<影像 glob>' --out <輸出.json>
 
 # 產生提交檔（自動做官方格式檢查、以編號命名並登記）
-.venv-repro/bin/python scripts/run_pipeline.py --recipe recipes/<配方>.json --note "說明"
+.venv-repro/bin/python scripts/run_pipeline.py --recipe repro/recipes/<配方>.json --note "說明"
 .venv-repro/bin/python scripts/run_pipeline.py --weights <三類 YOLO 權重> --note "說明"
 
 # 登記上傳後的分數
