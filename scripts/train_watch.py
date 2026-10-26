@@ -136,9 +136,11 @@ def report(name, log=None):
         frac = ((e - 1) + b / B) / E
         print(f"  整體     {bar(frac)} {frac:6.1%}  epoch {e}/{E}")
         print(f"  本 epoch {bar(b / B)} {b / B:6.1%}  batch {b}/{B}｜{spi:.2f} s/步｜已用 {used}、剩 {left}")
-        # 每個 epoch 的實際耗時（含驗證）取 results.csv 的累計秒數差；沒有時用每步秒數估
+        # 每個 epoch 的實際耗時（含驗證）取 results.csv 相鄰累計秒數差的中位數；
+        # --resume 後累計秒數會歸零（差為負），排除。沒有可用的差時用每步秒數估
         times = [r["time"] for r in rows if "time" in r]
-        per_epoch = (times[-1] / len(times)) if times else spi * B
+        diffs = sorted(b - a for a, b in zip(times, times[1:]) if b > a)
+        per_epoch = diffs[len(diffs) // 2] if diffs else spi * B
         remain = (B - b) * spi + (E - e) * per_epoch
         print(f"  每 epoch 約 {hms(per_epoch)}｜預計還要 {hms(remain)}"
               f"（{time.strftime('%m/%d %H:%M', time.localtime(time.time() + remain))} 完成）")
