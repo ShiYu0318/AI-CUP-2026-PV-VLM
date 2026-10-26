@@ -43,6 +43,8 @@ def main():
     ap.add_argument("--anom-conf", type=float, default=None)
     ap.add_argument("--max-crack-scale", type=float, default=None)
     ap.add_argument("--device", default="mps", help="YOLO 推論裝置；GPU 正在訓練時用 cpu")
+    ap.add_argument("--imgsz", type=int, default=768,
+                    help="第一輪推論尺寸＝模型的訓練尺寸；自動放大的目標模組大小依 imgsz ÷ 768 等比例換算")
     ap.add_argument("--note", default="")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
@@ -51,7 +53,7 @@ def main():
 
     params = {k: (getattr(a, k) if getattr(a, k) is not None else v) for k, v in DEFAULTS.items()}
     wtag = hashlib.sha256(open(a.weights, "rb").read()).hexdigest()[:12]
-    work = os.path.join("cache", "pipeline", wtag)
+    work = os.path.join("cache", "pipeline", wtag if a.imgsz == 768 else f"{wtag}_{a.imgsz}")
     os.makedirs(work, exist_ok=True)
 
     # 1. IR 正規化
@@ -62,10 +64,12 @@ def main():
     p768, pad = os.path.join(work, "pred768.json"), os.path.join(work, "pred_ad.json")
     if not os.path.exists(p768):
         sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", a.weights, "--images", images, "--out", p768,
-            "--device", a.device])
+            "--device", a.device, "--imgsz", str(a.imgsz)])
     if not os.path.exists(pad):
+        k = a.imgsz / 768
         sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", a.weights, "--images", images,
-            "--adaptive", p768, "--out", pad, "--device", a.device])
+            "--adaptive", p768, "--out", pad, "--device", a.device, "--imgsz", str(a.imgsz),
+            "--target-eo", f"{127.0 * k:.1f}", "--target-ir", f"{184.0 * k:.1f}"])
     # 4. 後處理（與離線交叉驗證同一份規則）
     first, pred = json.load(open(p768)), json.load(open(pad))
     with open(os.path.join(KIT, "test_images.csv"), encoding="utf-8") as f:
