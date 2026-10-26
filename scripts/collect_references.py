@@ -1,6 +1,6 @@
 """把多個競賽 repo 的文件裡出現過的論文／GitHub 連結整理成一份清單。
 
-    .venv/bin/python scripts/collect_references.py \
+    .venv-repro/bin/python scripts/collect_references.py \
         --roots ../AI-CUP-2026-GO:圍棋 . :PV \
         --out ../AI-CUP-2026-參考連結清單.md
 

@@ -1,19 +1,23 @@
+# 本機資料與產物（README「不在 repo 裡的東西」）
+/data/
 /docs/
-/train_set/
-/test_set/
-/artifacts/
 /cache/
 /runs/
-/notebooks/
+/submissions/
+
+# 虛擬環境
+.venv-repro/
+.venv-yolo/
+.venv-baseline/
+
+# 官方 Baseline：原始碼與說明進 git，權重與訓練圖檔不進
+/baseline/weights/
+/baseline/**/*.pt
+/baseline/prb/runs/**/*.png
+/baseline/prb/runs/**/*.jpg
+
 .DS_Store
 __pycache__/
 *.pyc
 *.egg-info/
-.venv/
 .pytest_cache/
-/data/
-/submissions/
-.venv-repro/
-.venv-yolo/
-.venv-baseline/
-/baseline/

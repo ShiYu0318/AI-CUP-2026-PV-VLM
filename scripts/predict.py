@@ -98,7 +98,7 @@ def check_env():
 
         print("  ✓ pvvlm（editable 安裝）")
     except ImportError:
-        print("  ✗ pvvlm 沒裝：.venv/bin/pip install -e '.[dev]'")
+        print("  ✗ pvvlm 沒裝：PIP_USER=0 .venv-repro/bin/pip install -e . --no-deps")
         ok = False
     print("  ✓ 可用變體：" + ", ".join(sorted(VARIANTS)))
     return ok
@@ -206,7 +206,7 @@ def main():
                 )
                 print(f"\n要上傳的檔案：{_subs.id_filename(rid)}")
                 print(f"已登記為 {rid}。上傳後用這行補上 LB 分數：\n"
-                      f"  .venv/bin/python scripts/submissions.py lb {rid} <分數>")
+                      f"  .venv-repro/bin/python scripts/submissions.py lb {rid} <分數>")
             except Exception as e:  # noqa: BLE001
                 print(f"\n⚠️ 提交紀錄登記失敗（提交檔本身沒問題）：{e}")
         sys.exit(r.returncode)

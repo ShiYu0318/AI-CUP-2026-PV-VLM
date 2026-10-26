@@ -1,6 +1,6 @@
 """YOLO 信心門檻掃描：fold0 驗證影像上，類別無關的 solar_panel F1（官方評分 `official_score`）。
 
-    PVVLM_YOLO_PRED=cache/yolo_pred/f0ep1_train.json .venv-repro/bin/python scripts/yolo_sweep.py
+    PVVLM_YOLO_PRED=cache/pipeline/24cafe588cfb_poly/train.json .venv-repro/bin/python scripts/yolo_sweep.py
 """
 # ⚠️ 必須早於 numpy / torch / cv2（RESULTS.md §14.26）
 import pvvlm.repro  # noqa: F401  # isort: skip

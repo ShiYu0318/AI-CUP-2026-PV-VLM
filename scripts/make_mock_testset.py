@@ -1,6 +1,6 @@
 """用訓練集的一個切片做出一個**形狀完全像官方測試集**的目錄。
 
-    .venv/bin/python scripts/make_mock_testset.py --n 60 --out mock_test
+    .venv-repro/bin/python scripts/make_mock_testset.py --n 60 --out mock_test
 
 為什麼一定要做這個
 ------------------
@@ -68,7 +68,7 @@ def main():
     print(f"  {args.out}/test_images.csv")
     print(f"  {args.out}/test/{{EO,IR}}/image/test_XXX.jpg")
     print("\n接著跑：")
-    print(f"  .venv/bin/python scripts/predict.py --test-dir {args.out} --out mock_submission.json")
+    print(f"  .venv-repro/bin/python scripts/predict.py --test-dir {args.out} --out mock_submission.json")
 
 
 if __name__ == "__main__":

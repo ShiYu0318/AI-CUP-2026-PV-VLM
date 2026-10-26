@@ -1,6 +1,6 @@
 """場景分組：決定「同一個場景」的門檻，並驗收分組後的 CV 是否像測試集。
 
-    .venv/bin/python scripts/scenegroups.py
+    .venv-repro/bin/python scripts/scenegroups.py
 
 為什麼（RESULTS.md §15.5、§15.6）
 ---------------------------------

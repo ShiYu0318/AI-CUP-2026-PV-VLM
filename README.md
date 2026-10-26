@@ -109,6 +109,7 @@ scripts/            指令列工具
   …                   其餘為輔助與分析用的腳本
 
 tests/              單元測試
+baseline/           官方 Baseline 的原始碼與說明（權重不在 repo，從致謝的連結下載）
 repro/              重現所需的資訊（套件版本、資料清單、模型版本、訓練參數、commit 對照）
   recipes/            配方：各類別各自取哪個模型（給 run_pipeline.py --recipe）
 ```
@@ -180,9 +181,9 @@ data/
 |---|---|
 | `data/` | 官方資料集 |
 | `docs/` | 實驗紀錄、研究文件與提交紀錄 |
-| `cache/` | 模型權重、特徵快取、中間預測 |
+| `cache/` | 模型權重、訓練紀錄、特徵快取、中間預測 |
 | `submissions/` | 產生的提交檔 |
-| `runs/` | 訓練過程的輸出 |
+| `baseline/weights/` 等 | 官方 Baseline 的權重與訓練圖檔 |
 
 程式碼註解裡提到的 `RESULTS.md §X`、`docs/0X` 等，指的就是 `docs/` 裡的文件。
 

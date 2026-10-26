@@ -1,8 +1,8 @@
 """提交紀錄：每份提交檔的出處、CV 分數、以及上傳後的公開 LB 分數。
 
-    .venv/bin/python scripts/submissions.py show
+    .venv-repro/bin/python scripts/submissions.py show
     .venv-repro/bin/python scripts/submissions.py add submissions/x.json --variant pipeline
-    .venv/bin/python scripts/submissions.py lb S001 0.6123 --note "第一次上傳"
+    .venv-repro/bin/python scripts/submissions.py lb S001 0.6123 --note "第一次上傳"
 
 為什麼要記（RESULTS.md §15.5）
 ------------------------------

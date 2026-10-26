@@ -1,0 +1,43 @@
+weights: yolo7.pt
+cfg: cfg/training/PRB_Series/PRB-FPN-CSP.yaml
+data: /data/<使用者名稱已移除>/dataset/pv/data.yaml  # 原訓練伺服器上的路徑
+hyp: data/hyp.scratch.p5.yaml
+epochs: 200
+batch_size: 8
+img_size:
+- 1280
+- 1280
+rect: false
+resume: false
+nosave: false
+notest: false
+noautoanchor: false
+evolve: false
+bucket: ''
+cache_images: false
+image_weights: false
+device: '4'
+multi_scale: false
+single_cls: false
+adam: true
+sync_bn: false
+local_rank: -1
+workers: 2
+project: runs/train
+entity: null
+name: pv
+exist_ok: false
+quad: false
+linear_lr: false
+label_smoothing: 0.0
+upload_dataset: false
+bbox_interval: -1
+save_period: -1
+artifact_alias: latest
+freeze:
+- 0
+v5_metric: false
+world_size: 1
+global_rank: -1
+save_dir: runs/train/pv
+total_batch_size: 8
