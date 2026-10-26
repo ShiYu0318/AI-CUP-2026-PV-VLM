@@ -56,6 +56,7 @@ def main():
     ap.add_argument("--target-eo", type=float, default=127.0, help="訓練集 EO 模組中位邊長（768 輸入上）")
     ap.add_argument("--target-ir", type=float, default=184.0, help="訓練集 IR 模組中位邊長（768 輸入上）")
     ap.add_argument("--max-imgsz", type=int, default=3072)
+    ap.add_argument("--device", default="mps", help="mps（預設）或 cpu——GPU 正在訓練時改用 cpu（§15.21）")
     a = ap.parse_args()
     files = sorted(glob.glob(a.images))
     model = YOLO(a.weights)
@@ -84,7 +85,7 @@ def main():
         jobs += [(group[i:i + bs], sz) for i in range(0, len(group), bs)]
     done = 0
     for batch, sz in jobs:
-        for f, r in zip(batch, model.predict(batch, imgsz=sz, conf=a.conf, device="mps",
+        for f, r in zip(batch, model.predict(batch, imgsz=sz, conf=a.conf, device=a.device,
                                              max_det=500, retina_masks=True, verbose=False)):
             dets = []
             if r.masks is not None:
@@ -101,7 +102,7 @@ def main():
     if empty:
         print(f"⚠️ {len(empty)} 張影像 0 個框，逐張重跑……", flush=True)
         for f in empty:
-            r = model.predict([f], imgsz=size_of[f], conf=a.conf, device="mps", max_det=500,
+            r = model.predict([f], imgsz=size_of[f], conf=a.conf, device=a.device, max_det=500,
                               retina_masks=True, verbose=False)[0]
             dets = []
             if r.masks is not None:

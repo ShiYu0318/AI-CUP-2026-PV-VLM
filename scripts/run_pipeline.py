@@ -42,6 +42,7 @@ def main():
     ap.add_argument("--panel-conf", type=float, default=None)
     ap.add_argument("--anom-conf", type=float, default=None)
     ap.add_argument("--max-crack-scale", type=float, default=None)
+    ap.add_argument("--device", default="mps", help="YOLO 推論裝置；GPU 正在訓練時用 cpu")
     ap.add_argument("--note", default="")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
@@ -60,10 +61,11 @@ def main():
     images = os.path.join(a.norm_dir, "*", "image", "*.jpg")
     p768, pad = os.path.join(work, "pred768.json"), os.path.join(work, "pred_ad.json")
     if not os.path.exists(p768):
-        sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", a.weights, "--images", images, "--out", p768])
+        sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", a.weights, "--images", images, "--out", p768,
+            "--device", a.device])
     if not os.path.exists(pad):
         sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", a.weights, "--images", images,
-            "--adaptive", p768, "--out", pad])
+            "--adaptive", p768, "--out", pad, "--device", a.device])
     # 4. 後處理（與離線交叉驗證同一份規則）
     first, pred = json.load(open(p768)), json.load(open(pad))
     with open(os.path.join(KIT, "test_images.csv"), encoding="utf-8") as f:

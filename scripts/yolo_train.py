@@ -36,6 +36,7 @@ def main():
     ap.add_argument("--imgsz", type=int, default=1024)
     ap.add_argument("--batch", type=int, default=2)
     ap.add_argument("--scale", type=float, default=0.5, help="縮放增強幅度（0.9 → 0.1～1.9 倍，模擬遠景小模組，§15.27）")
+    ap.add_argument("--save-period", type=int, default=-1, help="每 N 個 epoch 另存一份權重（長訓練時拿中途的權重先評估）")
     ap.add_argument("--resume", default=None, help="從某次中斷的 last.pt 接著訓練（沿用原本的設定與輸出資料夾）")
     a = ap.parse_args()
     if a.resume:
@@ -46,6 +47,7 @@ def main():
         workers=4, seed=0, deterministic=True, patience=15,
         project=os.path.abspath("cache/yolo_runs"), name=a.name, exist_ok=True,
         degrees=10.0, perspective=0.0005, flipud=0.5, fliplr=0.5, scale=a.scale,
+        save_period=a.save_period, cos_lr=True,
         plots=False, verbose=True,
     )
 
