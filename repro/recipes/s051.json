@@ -1,0 +1,28 @@
+{
+ "_說明": "S043 為底，熱點只用 YOLO26s-1024 ep10（conf ≥ .5）；與 S049（≥ .25）對照門檻。 權重放在 cache/weights/（不在 repo），sha256 前 12 碼用來核對。",
+ "panel": {
+  "weights": "cache/weights/all_3cls_pal2.pt",
+  "sha256": "8a66ff008826",
+  "imgsz": 768,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5
+ },
+ "crack": {
+  "weights": "cache/weights/fold0_3cls_n768_best.pt",
+  "sha256": "02bc8d8f089b",
+  "imgsz": 768,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5
+ },
+ "hotspot": [
+  {
+   "type": "yolo",
+   "weights": "cache/weights/all_3cls_s1024_ep10.pt",
+   "sha256": "de45d92f57e4",
+   "imgsz": 1024,
+   "conf": 0.5
+  }
+ ]
+}
