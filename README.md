@@ -187,6 +187,7 @@ data/
 
 ## 致謝
 
+- 官方 Baseline：[aicup_tutorial code.zip](https://www.aicup.tw/_files/archives/7fbdbf_18b591dc78024ea69c3e775c3e1f838c.zip?dn=aicup_tutorial%20code.zip)
 - 定位分的重建參考 [Yuliang-Liu/TIoU-metric](https://github.com/Yuliang-Liu/TIoU-metric)（CVPR 2019）
 - 使用 [Ultralytics YOLO](https://github.com/ultralytics/ultralytics)、
   [DINOv2](https://github.com/facebookresearch/dinov2)、
