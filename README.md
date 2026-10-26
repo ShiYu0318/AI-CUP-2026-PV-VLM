@@ -83,7 +83,8 @@ score = 0.7 × F1_TIoU + 0.3 × F1_TEXT
 src/pvvlm/          核心函式庫
   dataset.py          讀取標註、EO／IR 配對
   geometry.py         多邊形面積、交集、IoU
-  scoring.py          評分重建（TIoU 與文字分）
+  official_score.py   官方評分（依 evaluation kit 第 5～7 節逐條實作）
+  scoring.py          kit 發布前的評分重建（已被 official_score.py 取代，只為重現舊結果）
   text_score.py       BERTScore 與代理指標
   scene.py            場景分群與交叉驗證切分
   palette.py          熱影像假色色盤 → 灰階

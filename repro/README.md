@@ -78,6 +78,8 @@ shasum -a 256 /tmp/re.json               # 前 8 碼應與該列的 sha256_8 相
 
 ## 官方 evaluation kit 與資料集補充檔（2026-10-12 發布）
 
+兩者與訓練集、測試集都從[競賽頁的上傳／下載區](https://www.aidea-web.tw/topic/3c8ec48b-0dff-4b14-9b5e-d91bbb98c699?focus=upload)取得。
+
 | 放置位置 | 內容 |
 |---|---|
 | `data/evaluation_kit/` | `test_images.csv`、`make_submission.py`、`README.md`（正式評分公式）、`sample_submission.json` |

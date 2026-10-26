@@ -1,5 +1,9 @@
 """官方評分的離線重建：F1 = 0.7·F1_TIoU + 0.3·F1_TEXT。
 
+⚠️⚠️ 2026-10-12 官方 evaluation kit 發布後，**本模組已被 `official_score.py` 取代**
+（kit 第 5～7 節的正式公式與這裡依 CVPR 2019 重建的 TIoU 不同）。保留它只為了重現 kit 發布前的
+實驗紀錄（`scripts/evaluate.py`、`scripts/auto_loop.py` 的舊結果）；新的評估一律用 `official_score.py`。
+
 ⚠️ 這是**重建**，不是官方程式
 --------------------------------
 競賽頁面（規則分頁）只說：
