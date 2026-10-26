@@ -9,6 +9,8 @@
 3. 遠景不送裂痕：該張 EO 的放大倍率 > `max_crack_scale` 時丟掉 crack（訓練集的遠景組完全沒有裂痕標註，§15.42）
 4. 異常與 solar_panel 重疊（IoU > .5）時刪 panel（kit 第 4 節：異常模組不會再標 solar_panel）
 5. 成因句：依跨模態情境逐一指定（`SENT`、kit 第 7 節的成因類別調和平均）
+
+多來源組合（`compose`）：各類別各自取最佳來源（`recipes/*.json`、`scripts/run_pipeline.py --recipe`）。
 """
 from __future__ import annotations
 
@@ -56,6 +58,12 @@ def build(pred, first, widths, pair_of, modality_of, panel_conf=0.5, anom_conf=0
         anom = [d for d in keep if d.get("k", 0)]
         keep = [d for d in keep if d.get("k", 0) or not any(iou(d["q"], x["q"]) > .5 for x in anom)]
         sub[k] = [{"label": LABELS[d.get("k", 0)], "points": d["q"]} for d in keep]
+    assign_reasons(sub, pair_of)
+    return sub
+
+
+def assign_reasons(sub, pair_of):
+    """依跨模態情境逐一指定成因句（就地修改）：同編號另一模態有沒有異常＋面板數（RESULTS.md §15.40）。"""
     for k, objs in sub.items():
         other = sub.get(pair_of(k), [])
         for o in objs:
@@ -65,4 +73,27 @@ def build(pred, first, widths, pair_of, modality_of, panel_conf=0.5, anom_conf=0
                 panels = sum(x["label"] in ("solar_panel", "hotspot") for x in objs)
                 g = "H1" if any(x["label"] == "crack" for x in other) else ("H2" if panels >= PANEL_SPLIT else "H3")
                 o["reason"] = SENT[g]
-    return sub
+
+
+def compose(panels, cracks, hotspot_sources, pair_of):
+    """多來源組合：{影像: [物件]}。
+
+    panels：panel 模型 `build()` 後的提交（取其中 solar_panel）；cracks：裂痕模型 `build()` 後的提交（取其中 crack）；
+    hotspot_sources：依優先順序的熱點清單 [{影像: [熱點物件]}, ...]——後面的來源只補與前面來源的熱點 IoU ≤ .5 的框
+    （同一來源內彼此重疊的框不去重，與 S016 的聯集相同）。
+    與任一異常框 IoU > .5 的 panel 刪掉（kit 第 4 節：異常模組不再標 solar_panel），最後依跨模態規則指定成因句。
+    """
+    out = {}
+    for k in panels:
+        anom = [{"label": "crack", "points": o["points"]} for o in cracks.get(k, []) if o["label"] == "crack"]
+        hots = []
+        for src in hotspot_sources:
+            prev = list(hots)  # 只對前面的來源去重；同一來源內彼此重疊的框原樣保留
+            hots += [{"label": "hotspot", "points": o["points"]} for o in src.get(k, [])
+                     if not any(iou(o["points"], h["points"]) > .5 for h in prev)]
+        anom += hots
+        pans = [{"label": "solar_panel", "points": o["points"]} for o in panels[k] if o["label"] == "solar_panel"
+                and not any(iou(o["points"], a["points"]) > .5 for a in anom)]
+        out[k] = pans + anom
+    assign_reasons(out, pair_of)
+    return out

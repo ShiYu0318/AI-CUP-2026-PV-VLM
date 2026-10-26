@@ -232,7 +232,7 @@ def main():
         )
         if key_src is None:
             print("  ⚠️ 比對的是**由資料夾推得**的 key 清單，不是官方 test_images.csv")
-        if r.returncode == 0 and _subs is not None:
+        if r.returncode == 0 and _subs is not None and not os.environ.get("PVVLM_NO_REGISTER"):
             # ⚠️ 登記失敗**絕不能**讓提交失敗——提交檔此時已經寫好了
             try:
                 rid = _subs.record(

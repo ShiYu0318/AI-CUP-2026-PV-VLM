@@ -1,6 +1,18 @@
 """端到端產生提交檔：從官方測試影像一路跑到通過格式檢查的 JSON（docs/07 §五「單一可重現的管線」）。
 
+    # 單一模型
     .venv-repro/bin/python scripts/run_pipeline.py --weights cache/weights/<三類 YOLO>.pt --note "說明"
+    # 配方：各類別各自取最佳來源（例如 recipes/s043.json 重現 S043）
+    .venv-repro/bin/python scripts/run_pipeline.py --recipe recipes/s043.json --note "說明"
+
+配方的組成（`postprocess.compose`）：
+- panel：panel 模型 `build()` 後的 solar_panel，去掉與最終異常框重疊的
+- crack：裂痕模型 `build()` 後的 crack（含遠景不送裂痕）
+- hotspot：依序合併多個來源，後面的只補與前面不重疊的框
+    yolo：該模型自動放大預測中 hotspot、信心 ≥ conf
+    dino：類別無關的模組模型（多邊形）切模組 → DINOv2 同圖對照分類器（`predict.py --variant yolo_dinoctx_L3`）
+- 理由句：依跨模態規則逐一指定
+YOLO 預測依權重雜湊快取在 `cache/pipeline/<雜湊>[_imgsz]/`；DINOv2 步驟快取在 `cache/pipeline/dino_<雜湊>.json`。
 
 步驟
 ----
@@ -34,9 +46,54 @@ def sh(cmd):
     subprocess.run(cmd, check=True)
 
 
+def sha12(path):
+    return hashlib.sha256(open(path, "rb").read()).hexdigest()[:12]
+
+
+def yolo_preds(weights, imgsz, device, images):
+    """第一輪（imgsz）＋依模組大小自動放大的第二輪；依權重雜湊快取。回傳 (first, pred)。"""
+    tag = sha12(weights)
+    work = os.path.join("cache", "pipeline", tag if imgsz == 768 else f"{tag}_{imgsz}")
+    os.makedirs(work, exist_ok=True)
+    p768, pad = os.path.join(work, "pred768.json"), os.path.join(work, "pred_ad.json")
+    if not os.path.exists(p768):
+        sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", weights, "--images", images, "--out", p768,
+            "--device", device, "--imgsz", str(imgsz)])
+    if not os.path.exists(pad):
+        k = imgsz / 768
+        sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", weights, "--images", images,
+            "--adaptive", p768, "--out", pad, "--device", device, "--imgsz", str(imgsz),
+            "--target-eo", f"{127.0 * k:.1f}", "--target-ir", f"{184.0 * k:.1f}"])
+    return json.load(open(p768)), json.load(open(pad))
+
+
+def dino_hotspots(src, device, norm_dir):
+    """類別無關模組模型（多邊形、768、一輪）切模組 → DINOv2 同圖對照分類器；回傳 {key: [hotspot 物件]}。"""
+    tag = sha12(src["module_weights"])
+    out = os.path.join("cache", "pipeline", f"dino_{tag}.json")
+    if not os.path.exists(out):
+        work = os.path.join("cache", "pipeline", f"{tag}_poly")
+        os.makedirs(work, exist_ok=True)
+        for name, glob_ in (("train", os.path.join("data", "train_set", "train", "*", "image", "*.jpg")),
+                            ("test", os.path.join(norm_dir, "*", "image", "*.jpg"))):
+            p = os.path.join(work, f"{name}.json")
+            if not os.path.exists(p):
+                sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", src["module_weights"], "--images", glob_,
+                    "--shape", "poly", "--out", p, "--device", device])
+        env = dict(os.environ, PVVLM_YOLO_CONF=str(src.get("module_conf", 0.5)), PVVLM_NO_REGISTER="1",
+                   PVVLM_YOLO_PRED=os.path.join(work, "train.json") + ":" + os.path.join(work, "test.json"))
+        cmd = [sys.executable, "-u", "scripts/predict.py", "--variant", src.get("variant", "yolo_dinoctx_L3"),
+               "--test-dir", norm_dir, "--out", out]
+        print("$ " + " ".join(cmd), flush=True)
+        subprocess.run(cmd, check=True, env=env)
+    d = json.load(open(out))
+    return {k: [o for o in v if o["label"] == "hotspot"] for k, v in d.items()}
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--weights", required=True)
+    ap.add_argument("--weights", default=None, help="單一模型模式")
+    ap.add_argument("--recipe", default=None, help="配方模式（recipes/*.json）")
     ap.add_argument("--test-dir", default=os.path.join("data", "test_set"))
     ap.add_argument("--norm-dir", default=os.path.join("data", "test_set_norm"))
     ap.add_argument("--panel-conf", type=float, default=None)
@@ -48,53 +105,68 @@ def main():
     ap.add_argument("--note", default="")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
+    if bool(a.weights) == bool(a.recipe):
+        sys.exit("--weights 與 --recipe 擇一")
     pvvlm.repro.pin_runtime()
-    from pvvlm.postprocess import DEFAULTS, build
-
-    params = {k: (getattr(a, k) if getattr(a, k) is not None else v) for k, v in DEFAULTS.items()}
-    wtag = hashlib.sha256(open(a.weights, "rb").read()).hexdigest()[:12]
-    work = os.path.join("cache", "pipeline", wtag if a.imgsz == 768 else f"{wtag}_{a.imgsz}")
-    os.makedirs(work, exist_ok=True)
+    from pvvlm.postprocess import DEFAULTS, build, compose
 
     # 1. IR 正規化
     if not os.path.exists(os.path.join(a.norm_dir, "normalize_manifest.json")):
         sh([sys.executable, "scripts/normalize_ir.py", "--src", a.test_dir, "--dst", a.norm_dir])
-    # 2、3. YOLO 兩輪（預測依權重快取）
     images = os.path.join(a.norm_dir, "*", "image", "*.jpg")
-    p768, pad = os.path.join(work, "pred768.json"), os.path.join(work, "pred_ad.json")
-    if not os.path.exists(p768):
-        sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", a.weights, "--images", images, "--out", p768,
-            "--device", a.device, "--imgsz", str(a.imgsz)])
-    if not os.path.exists(pad):
-        k = a.imgsz / 768
-        sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", a.weights, "--images", images,
-            "--adaptive", p768, "--out", pad, "--device", a.device, "--imgsz", str(a.imgsz),
-            "--target-eo", f"{127.0 * k:.1f}", "--target-ir", f"{184.0 * k:.1f}"])
-    # 4. 後處理（與離線交叉驗證同一份規則）
-    first, pred = json.load(open(p768)), json.load(open(pad))
     with open(os.path.join(KIT, "test_images.csv"), encoding="utf-8") as f:
         keys = [r["filename"] for r in csv.DictReader(f)]
     path_of = {k: os.path.abspath(os.path.join(a.norm_dir, k.split("test/", 1)[1])) for k in keys}
-    missing = [k for k in keys if path_of[k] not in pred]
-    if missing:
-        sys.exit(f"YOLO 預測缺 {len(missing)} 張影像（例如 {missing[0]}）")
     widths = {k: cv2.imread(path_of[k], cv2.IMREAD_UNCHANGED).shape[1] for k in keys}
-    sub = build({k: pred[path_of[k]] for k in keys}, {k: first[path_of[k]] for k in keys}, widths,
-                pair_of=lambda k: k.replace("/EO/", "/IR/") if "/EO/" in k else k.replace("/IR/", "/EO/"),
-                modality_of=lambda k: "EO" if "/EO/" in k else "IR", **params)
+    pair_of = lambda k: k.replace("/EO/", "/IR/") if "/EO/" in k else k.replace("/IR/", "/EO/")  # noqa: E731
+    modality_of = lambda k: "EO" if "/EO/" in k else "IR"  # noqa: E731
+
+    def run_build(weights, imgsz, params):
+        first, pred = yolo_preds(weights, imgsz, a.device, images)
+        missing = [k for k in keys if path_of[k] not in pred]
+        if missing:
+            sys.exit(f"YOLO 預測缺 {len(missing)} 張影像（例如 {missing[0]}）")
+        return build({k: pred[path_of[k]] for k in keys}, {k: first[path_of[k]] for k in keys}, widths,
+                     pair_of=pair_of, modality_of=modality_of, **params), pred
+
+    # 2～4. 推論與後處理（與離線交叉驗證同一份規則）
+    if a.weights:
+        params = {k: (getattr(a, k) if getattr(a, k) is not None else v) for k, v in DEFAULTS.items()}
+        sub, _ = run_build(a.weights, a.imgsz, params)
+        desc = f"權重 {a.weights}（{sha12(a.weights)}）、參數 {params}"
+    else:
+        rc = json.load(open(a.recipe))
+        for part in [rc["panel"], rc["crack"]] + rc["hotspot"]:
+            w = part.get("weights") or part.get("module_weights")
+            if part.get("sha256") and sha12(w) != part["sha256"]:
+                sys.exit(f"{w} 的 sha256 {sha12(w)} 與配方記錄的 {part['sha256']} 不符")
+        pick = lambda p: {k: p.get(k, v) for k, v in DEFAULTS.items()}  # noqa: E731
+        panels, _ = run_build(rc["panel"]["weights"], rc["panel"].get("imgsz", 768), pick(rc["panel"]))
+        cracks, _ = run_build(rc["crack"]["weights"], rc["crack"].get("imgsz", 768), pick(rc["crack"]))
+        sources = []
+        for src in rc["hotspot"]:
+            if src["type"] == "dino":
+                sources.append(dino_hotspots(src, a.device, a.norm_dir))
+            else:
+                _, pred = yolo_preds(src["weights"], src.get("imgsz", 768), a.device, images)
+                sources.append({k: [{"label": "hotspot", "points": d["q"]} for d in pred[path_of[k]]
+                                    if d.get("k") == 2 and d["c"] >= src["conf"]] if modality_of(k) == "IR" else []
+                                for k in keys})
+        sub = compose(panels, cracks, sources, pair_of)
+        desc = f"配方 {a.recipe}"
     # 5. 寫檔、官方檢查、登記
     out = a.out or os.path.join("submissions", f"_pending_pipeline_{os.getpid()}.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump(sub, f, ensure_ascii=False, allow_nan=False)
     n = {c: sum(o["label"] == c for v in sub.values() for o in v) for c in ("solar_panel", "crack", "hotspot")}
-    print(f"已寫出 {out}：{n}；參數 {params}；權重 {a.weights}（sha256 {wtag}）")
+    print(f"已寫出 {out}：{n}；{desc}")
     r = subprocess.run([sys.executable, os.path.join(KIT, "make_submission.py"), "--check", os.path.abspath(out),
                         "--test-images", os.path.abspath(os.path.join(KIT, "test_images.csv"))])
     if r.returncode != 0:
         sys.exit("官方格式檢查沒有通過")
     if a.out is None:
-        note = (f"run_pipeline：權重 {a.weights}（{wtag}）、參數 {params}。" + a.note)
-        sh([sys.executable, "scripts/submissions.py", "add", out, "--variant", "pipeline", "--note", note])
+        sh([sys.executable, "scripts/submissions.py", "add", out, "--variant", "pipeline",
+            "--note", f"run_pipeline：{desc}。" + a.note])
 
 
 if __name__ == "__main__":
