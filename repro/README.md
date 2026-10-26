@@ -59,6 +59,8 @@ shasum -a 256 /tmp/re.json               # 前 8 碼應與該列的 sha256_8 相
 
 `recipes/s043.json` 重建出的框與 S043 完全相同（成因句的差異見該檔的說明）。
 YOLO 權重放在 `cache/weights/`（不在 repo），配方記有每個權重 sha256 的前 12 碼，執行時會核對。
+每個權重的 sha256 與來源記在 `models.tsv`；訓練參數（Ultralytics 的 args.yaml，含起點權重、資料、epoch、seed）在 `train_args/`。
+⚠️ MPS 上的訓練不是逐位元可重現，**最終提交用到的權重檔本身必須保存**，不能只靠重新訓練。
 
 另外每份提交的 commit 打了 git tag：`submission/S001` 之類。
 
