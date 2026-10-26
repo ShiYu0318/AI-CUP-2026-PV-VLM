@@ -3,7 +3,7 @@
 為什麼（RESULTS.md §15.11）
 ---------------------------
 官方 LB 上 crack 與 hotspot 都是 0，而舊 CV 說它們有 0.95 / 0.85。
-`scripts/clsgen.py` 在**標註框**上（排除切分誤差）比較了兩種分類器：
+`scripts/clsgen.py`（已移除，git tag `classic-archive`）在**標註框**上（排除切分誤差）比較了兩種分類器：
 
     熱點（IR）                 依編號切（有洩漏）   場景分組切（v4）
     現行手工特徵 GBDT          F1 0.949            F1 **0.463**
@@ -146,12 +146,20 @@ def best_f1_threshold(p, y, grid=None):
     return bt, best
 
 
+def label_quads(quads, gt_shapes, anomaly, iou_threshold=0.5):
+    """給每個預測四邊形一個標籤：與它 IoU 最高的 GT 是異常就標 1（IoU > .5，與評分的配對規則一致）。"""
+    from .geometry import iou
+
+    ga = [s.points for s in gt_shapes if s.label == anomaly]
+    return np.asarray([1 if max((iou(q, g) for g in ga), default=0.0) > iou_threshold else 0 for q in quads],
+                      np.int64)
+
+
 def collect_dino(root, indices, modality, segment_fn, emb, context=False):
     """在訓練影像上，**用管線自己的切分**取框 → DINOv2 特徵 → 依標註打標籤。
 
     回傳 (F, y, owner)：owner 是每個框所屬的影像 index，用來做場景分組的折外切分。
     """
-    from .classify import label_quads
     from .dataset import MODALITY_ANOMALY, image_path, load_split
 
     idx = sorted(indices)
@@ -184,10 +192,10 @@ def oof_threshold(root, train_indices, F, y, owner, modality, k=3, seed=0, C=0.5
 
 
 def classify_by_dino(emb, clf, thresholds, context=False):
-    """管線用的分類函式（與 `classify_by_blend` 同一個介面）。"""
+    """管線用的分類函式：`classify(image_path, modality, quads) -> [label, ...]`。"""
     from .dataset import MODALITY_ANOMALY
 
-    def _clf(image_path, modality, quads, cross=None, locator=None):
+    def _clf(image_path, modality, quads):
         if not quads:
             return []
         p = clf.predict_proba(emb.embed(read_rgb(image_path), quads, context=context), modality)

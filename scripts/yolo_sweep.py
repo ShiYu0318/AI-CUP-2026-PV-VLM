@@ -1,4 +1,4 @@
-"""YOLO 信心門檻掃描：fold0 驗證影像上，類別無關的 TIoU F（協定 A）。
+"""YOLO 信心門檻掃描：fold0 驗證影像上，類別無關的 solar_panel F1（官方評分 `official_score`）。
 
     PVVLM_YOLO_PRED=cache/yolo_pred/f0ep1_train.json .venv-repro/bin/python scripts/yolo_sweep.py
 """
@@ -10,7 +10,7 @@ import sys
 
 from pvvlm.dataset import image_path, list_indices, load_split
 from pvvlm.scene import cv_splits
-from pvvlm.scoring import PROTOCOL_FAMILY, Prediction, evaluate
+from pvvlm.official_score import evaluate
 from pvvlm.yolo_seg import _load
 
 
@@ -23,18 +23,16 @@ def main(fold=0):
     S = {m: load_split(root, va, modality=m) for m in ("EO", "IR")}
     for m in ("EO", "IR"):
         for i in va:
-            gt[(i, m)] = [Prediction("solar_panel", s.points) for s in S[m][(i, m)].shapes]
+            gt[(i, m)] = [{"label": "solar_panel", "points": s.points} for s in S[m][(i, m)].shapes]
     print(f"fold{fold} 驗證：{len(va)} 個 index、{sum(len(v) for v in gt.values())} 個模組")
     for conf in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7):
         row = []
         for m in ("EO", "IR", None):
             ks = [k for k in gt if m is None or k[1] == m]
-            pr = {k: [Prediction("solar_panel", d["q"]) for d in preds[os.path.abspath(str(image_path(root, k[0], k[1])))]
-                      if d["c"] >= conf] for k in ks}
-            r = evaluate({k: gt[k] for k in ks}, pr, PROTOCOL_FAMILY[0], classes=("solar_panel",))
-            c = r["per_class"]["solar_panel"]
-            R, P = c["recall"], c["precision"]
-            row.append(f"{(m or '全部'):>4s} R {R:.3f} P {P:.3f} F {2*P*R/(P+R) if P+R else 0:.4f}")
+            pr = {k: [{"label": "solar_panel", "points": d["q"]}
+                      for d in preds[os.path.abspath(str(image_path(root, k[0], k[1])))] if d["c"] >= conf] for k in ks}
+            c = evaluate(gt, pr, keys=ks)["per_class"]["solar_panel"]
+            row.append(f"{(m or '全部'):>4s} R {c['R']:.3f} P {c['P']:.3f} F {c['F1']:.4f}")
         print(f"conf {conf:.1f}  " + "   ".join(row), flush=True)
 
 

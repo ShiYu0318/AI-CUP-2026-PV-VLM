@@ -1,6 +1,6 @@
 """官方評分的逐條實作（evaluation kit README 第 5～7 節，`data/evaluation_kit/README.md`）。
 
-與 `scoring.py`（依 CVPR 2019 重建的 TIoU）不同，這裡**完全照 kit 的文字**：
+取代了 kit 發布前依 CVPR 2019 重建的 `scoring.py`（已移除，git tag `classic-archive`），這裡**完全照 kit 的文字**：
 
 - 多邊形：2 點 → 軸對齊矩形；≥ 3 點依序連成多邊形；shapely 判為不合法時以 `buffer(0)` 修復；
   面積為 0 的是「無效多邊形」——不與任何物件重疊、不得分、但計入分母、不參與配對

@@ -50,9 +50,15 @@ EOF
 
 ```bash
 git checkout <該列的 git_commit>
+# variant 為 pipeline 的（scripts/run_pipeline.py 產生）：照該列備註裡的配方或權重
+.venv-repro/bin/python scripts/run_pipeline.py --recipe recipes/<配方>.json --out /tmp/re.json
+# 其餘舊變體（scripts/predict.py 產生）
 .venv-repro/bin/python scripts/predict.py --variant <該列的 variant> --out /tmp/re.json
 shasum -a 256 /tmp/re.json               # 前 8 碼應與該列的 sha256_8 相同
 ```
+
+`recipes/s043.json` 重建出的框與 S043 完全相同（成因句的差異見該檔的說明）。
+YOLO 權重放在 `cache/weights/`（不在 repo），配方記有每個權重 sha256 的前 12 碼，執行時會核對。
 
 另外每份提交的 commit 打了 git tag：`submission/S001` 之類。
 
@@ -62,14 +68,17 @@ shasum -a 256 /tmp/re.json               # 前 8 碼應與該列的 sha256_8 相
 ## 四、重跑交叉驗證分數
 
 ```bash
-.venv-repro/bin/python scripts/evaluate.py --variant <變體> --folds 4
+.venv-repro/bin/python scripts/official_cv.py make --fold 0 --split scene
+bash scripts/official_cv.sh 0 cache/weights/<權重>.pt sc   # YOLO 推論（第一輪＋依模組大小自動放大）
+.venv-repro/bin/python scripts/official_cv.py score --fold 0 --split scene --variant orig
 ```
 
-⚠️ **切法是尺的一部分。** 自 `GATE_VERSION = 2026-10-07.scene-grouped-v4` 起，交叉驗證以
-**場景分組**（近乎重複影格的相似度門檻 0.90，再分層平衡異常）切折——
-舊的依影像編號切法讓一半的驗證影像在訓練折裡有近乎重複的影格，分數被高估
-（`docs/RESULTS.md §15.5`）。要重現舊數字請加 `--split index`，並以帳本記載的
-`GATE_VERSION` 解讀它們。
+評分是官方 kit 第 5～7 節的逐條實作（`src/pvvlm/official_score.py`）；後處理與正式提交同一份
+（`src/pvvlm/postprocess.py`）。⚠️ **切法是尺的一部分**：`--split official` 是官方的 12 組，
+`--split scene` 是細分場景分組（近乎重複影格的相似度門檻 0.90）。
+
+kit 發布前的舊評估（`scripts/evaluate.py`、自行重建的評分 `scoring.py`）與古典管線已移除，
+需要重現舊數字時：`git checkout classic-archive`。
 
 ## 五、本機紀錄（不在 repo 裡）
 

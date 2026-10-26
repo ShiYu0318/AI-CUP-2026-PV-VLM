@@ -47,26 +47,22 @@ def make(a):
 
 
 def score(a):
-    from pvvlm.scoring import PROTOCOL_FAMILY, Prediction, evaluate
+    from pvvlm.geometry import iou
+    from pvvlm.official_score import evaluate
 
     labels = {0: "solar_panel", 1: "crack", 2: "hotspot"}
-    gt = json.load(open(f"{a.dir}/gt.json"))
+    G = json.load(open(f"{a.dir}/gt.json"))
     pred = json.load(open(a.pred))
-    G = {k: [Prediction(g["label"], g["points"]) for g in v] for k, v in gt.items()}
     P = {}
     for k in G:
         dets = [d for d in pred[k] if d["c"] >= (a.anom_conf if d.get("k", 0) else a.conf)]
         anom = [d for d in dets if d.get("k", 0)]
         if anom:
-            from pvvlm.geometry import iou
             dets = [d for d in dets if d.get("k", 0) or max(iou(d["q"], x["q"]) for x in anom) <= 0.5]
-        P[k] = [Prediction(labels[d.get("k", 0)], d["q"]) for d in dets]
-    r = evaluate(G, P, PROTOCOL_FAMILY[0])
-    out = []
-    for c in ("crack", "hotspot", "solar_panel"):
-        v = r["per_class"][c]
-        R, Pp = v["recall"], v["precision"]
-        out.append(f"{c} R {R:.3f} P {Pp:.3f} F {2 * R * Pp / (R + Pp) if R + Pp else 0:.3f}")
+        P[k] = [{"label": labels[d.get("k", 0)], "points": d["q"]} for d in dets]
+    r = evaluate(G, P)
+    out = [f"{c} R {v['R']:.3f} P {v['P']:.3f} F {v['F1']:.3f}"
+           for c in ("crack", "hotspot", "solar_panel") for v in [r["per_class"][c]]]
     print(f"TIoU macro {r['F1_TIoU']:.4f}｜" + "｜".join(out))
 
 

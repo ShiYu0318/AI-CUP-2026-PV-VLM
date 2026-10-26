@@ -84,30 +84,31 @@ src/pvvlm/          核心函式庫
   dataset.py          讀取標註、EO／IR 配對
   geometry.py         多邊形面積、交集、IoU
   official_score.py   官方評分（依 evaluation kit 第 5～7 節逐條實作）
-  scoring.py          kit 發布前的評分重建（已被 official_score.py 取代，只為重現舊結果）
+  postprocess.py      偵測結果 → 提交物件的後處理、多來源組合、成因句規則
   text_score.py       BERTScore 與代理指標
-  scene.py            場景分群與交叉驗證切分
+  scene.py            場景分組與交叉驗證切分
   palette.py          熱影像假色色盤 → 灰階
-  pipeline.py         端到端管線（切分 → 分類 → 根因文字）
-  variants.py         管線變體登錄表
-  dino.py             預訓練視覺特徵的模組分類
   yolo_seg.py         讀取 YOLO 實例分割的預測
+  dino.py             預訓練視覺特徵（DINOv2）的模組分類
+  pipeline.py         切模組 → 分類的組裝
+  variants.py         「切模組 → 分類」變體的登錄表
   repro.py            固定執行緒等可重現性設定
-  experiment_log.py   實驗紀錄
-  …                   其餘為各階段的元件
 
 scripts/            指令列工具
-  evaluate.py         交叉驗證評估
-  predict.py          對測試集產生提交檔並做格式檢查
+  run_pipeline.py     端到端產生提交檔（單一模型或配方），並做格式檢查與登記
+  official_cv.py      以官方評分做離線交叉驗證
+  zoomval.py          縮小影像的驗證集（模擬測試集的遠景）
+  predict.py          執行「切模組 → 分類」變體（DINOv2 熱點步驟）
   submissions.py      提交紀錄（登記 LB 分數、產生紀錄文件）
   normalize_ir.py     測試集 IR 影像正規化
   yolo_data.py        轉成 YOLO 訓練格式
   yolo_train.py       訓練 YOLO 實例分割
-  yolo_predict.py     YOLO 推論
-  compose.py          組合多個來源的預測成一份提交
+  yolo_predict.py     YOLO 推論（含依模組大小自動放大）
+  synth_anomaly.py    合成異常樣本（資料增強）
   envcheck.py         驗證環境是否逐位元可重現
-  …                   其餘為分析與實驗用的腳本
+  …                   其餘為輔助與分析用的腳本
 
+recipes/            配方：各類別各自取哪個模型（給 run_pipeline.py --recipe）
 tests/              單元測試
 repro/              重現所需的資訊（套件版本、資料清單、模型版本、commit 對照）
 ```
@@ -152,8 +153,8 @@ data/
 # 單元測試
 .venv-repro/bin/python -m pytest tests/ -q
 
-# 交叉驗證評估某個管線變體
-.venv-repro/bin/python scripts/evaluate.py --variant <變體名稱>
+# 以官方評分做離線交叉驗證
+.venv-repro/bin/python scripts/official_cv.py --help
 
 # 測試集 IR 影像正規化
 .venv-repro/bin/python scripts/normalize_ir.py
@@ -164,7 +165,8 @@ data/
 .venv-yolo/bin/python scripts/yolo_predict.py --weights <權重> --images '<影像 glob>' --out <輸出.json>
 
 # 產生提交檔（自動做官方格式檢查、以編號命名並登記）
-.venv-repro/bin/python scripts/predict.py --variant <變體名稱> --test-dir data/test_set_norm
+.venv-repro/bin/python scripts/run_pipeline.py --recipe recipes/<配方>.json --note "說明"
+.venv-repro/bin/python scripts/run_pipeline.py --weights <三類 YOLO 權重> --note "說明"
 
 # 登記上傳後的分數
 .venv-repro/bin/python scripts/submissions.py lb <編號> <分數>

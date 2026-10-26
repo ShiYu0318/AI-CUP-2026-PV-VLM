@@ -1,18 +1,18 @@
-"""產生提交檔，並用官方 `make_submission.py` 做格式驗證。
+"""用「切模組 → 分類」的變體（`pvvlm.variants`）產生提交檔，並用官方 `make_submission.py` 做格式驗證。
 
-    .venv/bin/python scripts/predict.py --check                       # 先確認依賴齊不齊
-    .venv/bin/python scripts/predict.py --test-dir test_set --out submission.json
+    .venv-repro/bin/python scripts/predict.py --check
+    PVVLM_YOLO_PRED=<訓練影像預測>:<測試影像預測> .venv-repro/bin/python scripts/predict.py \
+        --variant yolo_dinoctx_L3 --test-dir data/test_set_norm
+
+目前只剩 DINOv2 熱點步驟用它（`scripts/run_pipeline.py` 的 dino 來源，以 `PVVLM_NO_REGISTER=1` 呼叫、不登記）。
+正式提交請用 `scripts/run_pipeline.py`。
 
 ⚠️ 提交格式沒有 confidence 欄位
 ------------------------------
 官方原文：「所有送出的框都計入 Precision 分母，濫送低信心框會拉低分數。」
 所以門檻決策必須在這裡做完，而且**只能用離線基準選門檻，不能用 Leaderboard 試**。
 
-⚠️ 空 reason 該筆文字分記 0
---------------------------
-`make_submission.py` 的檢查會提醒有幾個異常的 reason 是空的。
-本管線對每個異常一定會填一句（最差也是先驗模板），因為
-「填一句先驗句」的期望分數是 0.756，「留空」是 0。
+成因句由 `postprocess.assign_reasons` 依跨模態規則指定（空 reason 該筆文字分記 0）。
 """
 from __future__ import annotations
 
@@ -26,32 +26,13 @@ import json
 import os
 import subprocess
 import sys
-from collections import defaultdict
 
 from pvvlm.dataset import list_indices
 from pvvlm.pipeline import Pipeline
+from pvvlm.postprocess import assign_reasons
 from pvvlm.variants import VARIANTS
 
-#: 找不到 gate 的 state 時用的後備變體
-FALLBACK_VARIANT = "refine_clf_L3"
-STATE_PATH = os.path.join("cache", "loop_state.json")
-
-
-def production_variant(state_path=STATE_PATH):
-    """提交用哪個變體，由 **gate 認定的 production** 決定，不是手寫在這裡。
-
-    ⚠️ 2026-09-23 踩過：`predict.py` 的預設還停在 `classic_L3`，
-       而 production 早就換過四次。手動同步遲早會漏，而漏掉的代價是
-       「整場比賽用了一個兩天前的管線」——這種錯在提交當天不會有任何徵兆。
-    """
-    try:
-        with open(state_path, encoding="utf-8") as f:
-            v = json.load(f).get("production", {}).get("variant")
-        if v in VARIANTS:
-            return v
-    except (OSError, ValueError):
-        pass
-    return FALLBACK_VARIANT
+DEFAULT_VARIANT = "yolo_dinoctx_L3"
 
 
 #: 官方 evaluation kit（2026-10-12 發布）：test_images.csv 與 make_submission.py 都以這裡為準
@@ -113,7 +94,7 @@ def check_env():
             print(f"  ✗ {mod} 缺少")
             ok = False
     try:
-        import pvvlm.scoring  # noqa: F401
+        import pvvlm.pipeline  # noqa: F401
 
         print("  ✓ pvvlm（editable 安裝）")
     except ImportError:
@@ -130,8 +111,7 @@ def main():
     ap.add_argument("--train-root", default=os.path.join("data", "train_set"),
                     help="訓練資料（含模板庫）從這裡讀。⚠️ 是**包含** `train/` 的那一層——"
                          "`pvvlm.dataset` 會自己再接 `train/`")
-    ap.add_argument("--variant", default=None, choices=sorted(VARIANTS),
-                    help="預設 = gate 認定的 production（cache/loop_state.json）")
+    ap.add_argument("--variant", default=DEFAULT_VARIANT, choices=sorted(VARIANTS))
     ap.add_argument("--note", default="", help="寫進提交紀錄的備註")
     ap.add_argument("--out", default=None,
                     help="預設先寫成 submissions/_pending_*.json，登記時自動改名為編號 sNNN.json"
@@ -140,9 +120,6 @@ def main():
 
     # ⚠️ 環境變數擋 BLAS/OpenMP，這一行擋 torch 與 OpenCV 的執行緒池。
     pvvlm.repro.pin_runtime()
-
-    if args.variant is None:
-        args.variant = production_variant()
 
     # ⚠️ 在**開始時**記下 commit：一份提交要跑將近一小時，
     #    結束時的 HEAD 可能已經不是產生它的那份程式碼。
@@ -164,8 +141,7 @@ def main():
         args.out = os.path.join("submissions", f"_pending_{args.variant}_{os.getpid()}.json")
 
     if args.check:
-        print(f"  ✓ 提交會用的變體：{args.variant}"
-              f"（{'來自 gate state' if os.path.exists(STATE_PATH) else '後備值'}）")
+        print(f"  ✓ 變體：{args.variant}")
         sys.exit(0 if check_env() else 1)
 
     keys, key_src = load_test_keys(args.test_dir)
@@ -178,28 +154,13 @@ def main():
         root=args.train_root, train_indices=set(list_indices(args.train_root))
     )
 
-    # 依 stem 把 EO/IR 配成一對，才能走跨模態規則
-    by_stem = defaultdict(dict)
-    for k in keys:
-        m, stem = parse_key(k)
-        if m:
-            by_stem[stem][m] = k
-
     sub = {}
-    for stem, mods in sorted(by_stem.items()):
-        paths = {m: image_file(args.test_dir, k) for m, k in mods.items()}
-        if "EO" in paths and "IR" in paths:
-            eo, ir = pipe.predict_pair(paths["EO"], paths["IR"])
-            out = {"EO": eo, "IR": ir}
-        else:
-            # ⚠️ 測試集若不再同 index 配對，這裡自動降級到單模態（L1）
-            out = {m: pipe.predict_image(p, m) for m, p in paths.items()}
-        for m, k in mods.items():
-            sub[k] = [
-                {"label": p.label, "points": [[float(x), float(y)] for x, y in p.points],
-                 **({"reason": p.reason} if p.reason else {})}
-                for p in out[m]
-            ]
+    for k in keys:
+        m, _ = parse_key(k)
+        sub[k] = [{"label": p.label, "points": [[float(x), float(y)] for x, y in p.points]}
+                  for p in pipe.predict_image(image_file(args.test_dir, k), m)]
+    # 成因句依同編號另一模態的異常決定（跨模態規則）
+    assign_reasons(sub, lambda k: k.replace("/EO/", "/IR/") if "/EO/" in k else k.replace("/IR/", "/EO/"))
 
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(sub, f, ensure_ascii=False)

@@ -9,9 +9,10 @@
 新的 `.venv-repro` 是隔離的、版本釘死的。要改用它，必須先證明
 **它算出來的數字與帳本裡的數字一模一樣**——否則帳本綁在一個無法重建的環境上。
 
-比對兩件事：
-1. gate 評測（小型設定，涵蓋切分、計數器、精修器、GBDT、crop CNN、門檻、模板根因）
-2. 真 BERTScore（論文會用到，走 transformers / tokenizers，gate 的代理分不會碰到它）
+比對三件事：
+1. DINOv2 特徵（S043 熱點來源之一；走 torch / transformers / cv2）
+2. 官方評分（`official_score`；走 shapely）：標註框加上固定位移當作預測
+3. 真 BERTScore（官方文字分的尺；走 transformers / tokenizers）
 """
 from __future__ import annotations
 
@@ -20,8 +21,6 @@ import pvvlm.repro  # noqa: F401  # isort: skip
 
 import argparse
 import json
-import os
-import subprocess
 import sys
 
 
@@ -36,11 +35,40 @@ def bert_pairs(root, n=40):
     return rs[:-1], rs[1:]
 
 
+def dino_feats(root, n=4):
+    from pvvlm.dataset import image_path, list_indices, load_split
+    from pvvlm.dino import DinoEmbedder, read_rgb
+
+    idx = list_indices(root)[:n]
+    S = load_split(root, idx)
+    emb = DinoEmbedder()
+    out = []
+    for i in idx:
+        for m in ("EO", "IR"):
+            quads = [s.points for s in S[(i, m)].shapes][:8]
+            if quads:
+                F = emb.embed(read_rgb(image_path(root, i, m)), quads, context=True)
+                out.append([float(x) for x in F.sum(1)])
+    return out
+
+
+def score_check(root, n=40):
+    from pvvlm.dataset import list_indices, load_split
+    from pvvlm.official_score import evaluate
+
+    idx = list_indices(root)[:n]
+    S = load_split(root, idx)
+    gt = {k: [{"label": s.label, "points": s.points} for s in v.shapes] for k, v in S.items()}
+    pred = {k: [{"label": o["label"], "points": [[x + 3.0, y + 2.0] for x, y in o["points"]]} for o in v]
+            for k, v in gt.items()}
+    r = evaluate(gt, pred)
+    return {"F1_TIoU": r["F1_TIoU"], "per_class": {c: v["F1"] for c, v in r["per_class"].items()}}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="data/train_set")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--variant", default="count_rows_rel_L3")
     args = ap.parse_args()
     pvvlm.repro.pin_runtime()
 
@@ -55,25 +83,18 @@ def main():
            "transformers": transformers.__version__, "executable": sys.executable,
            "numpy_path": np.__file__}
 
-    # 1) gate 評測（小型設定）
-    ev = os.path.join("cache", os.path.basename(args.out).replace(".json", "_eval.json"))
-    subprocess.run([sys.executable, "scripts/evaluate.py", "--variant", args.variant,
-                    "--folds", "2", "--limit", "200", "--no-log", "--json", ev,
-                    "--root", args.root], check=True, stdout=subprocess.DEVNULL)
-    with open(ev, encoding="utf-8") as f:
-        e = json.load(f)
-    out["eval"] = {"per_protocol": e["per_protocol"],
-                   "per_class_protocol_a": e["per_class_protocol_a"],
-                   "family_mean_total": e["family_mean_total"]}
+    out["dino"] = dino_feats(args.root)
+    out["score"] = score_check(args.root)
 
-    # 2) 真 BERTScore
+    # 真 BERTScore
     from pvvlm.text_score import BertScorer
 
     h, r = bert_pairs(args.root)
     out["bert"] = BertScorer().score(h, r)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=1)
-    print(f"已寫出 {args.out}：BERTScore {len(out['bert'])} 組、整族 {e['family_mean_total']:.6f}")
+    print(f"已寫出 {args.out}：DINOv2 {len(out['dino'])} 張、F1_TIoU {out['score']['F1_TIoU']:.6f}、"
+          f"BERTScore {len(out['bert'])} 組")
 
 
 if __name__ == "__main__":
