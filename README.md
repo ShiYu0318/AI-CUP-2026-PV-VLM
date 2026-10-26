@@ -145,8 +145,6 @@ data/
   SolarDefectDataset_supplement/   資料集補充說明與 train_groups.csv（訓練影格的場景分組）
 ```
 
-官方 Baseline（程式與權重，競賽頁下載）解壓到 `baseline/`，只用於比較實驗；它不在 repo 裡（見下方「致謝」）。
-
 ### 常用指令
 
 ```bash
@@ -189,10 +187,6 @@ data/
 
 ## 致謝
 
-- **AI CUP 2026 官方 Baseline**（競賽頁下載，不包含在本 repo）：用於比較實驗（`scripts/baseline_dets.py` 讀取它的偵測輸出）。
-  本 repo 沒有複製其中任何程式碼或權重，只在獨立的虛擬環境中執行它的偵測器。其組成與授權：
-  - `prb/`：PRB-FPN／YOLOv7 偵測器程式，GPL-3.0
-  - `weights/qwen_reason/`：由 [Qwen/Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct)（Apache-2.0）以本比賽訓練集微調而來
 - 定位分的重建參考 [Yuliang-Liu/TIoU-metric](https://github.com/Yuliang-Liu/TIoU-metric)（CVPR 2019）
 - 使用 [Ultralytics YOLO](https://github.com/ultralytics/ultralytics)、
   [DINOv2](https://github.com/facebookresearch/dinov2)、
