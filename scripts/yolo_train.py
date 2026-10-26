@@ -2,11 +2,15 @@
 
     .venv-yolo/bin/python scripts/yolo_train.py --data cache/yolo/fold0/data.yaml --name fold0_s
 
+進度與曲線：另開一個終端機跑 `.venv-yolo/bin/python scripts/train_watch.py --watch 60`；
+每個 epoch 結束時也會自動更新 `cache/yolo_runs/<名稱>/curves.png`。
+
 ⚠️ 用獨立的 `.venv-yolo`：ultralytics 會帶進 opencv 5.x，不能污染 `.venv-repro`
    （§15.7 的逐位元等價只對 `.venv-repro` 成立）。
 """
 import argparse
 import os
+import sys
 
 import torch
 from ultralytics import YOLO
@@ -27,6 +31,17 @@ def _safe_nonzero(self, *args, **kwargs):
 torch.Tensor.nonzero = _safe_nonzero
 
 
+def _plot_curves(trainer):
+    """每個 epoch 結束時更新 curves.png；畫圖失敗不能讓訓練中斷。"""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from train_watch import plot
+
+        plot(str(trainer.save_dir))
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠️ 曲線圖更新失敗（訓練不受影響）：{e!r}", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True)
@@ -40,9 +55,13 @@ def main():
     ap.add_argument("--resume", default=None, help="從某次中斷的 last.pt 接著訓練（沿用原本的設定與輸出資料夾）")
     a = ap.parse_args()
     if a.resume:
-        YOLO(a.resume).train(resume=True)
+        model = YOLO(a.resume)
+        model.add_callback("on_fit_epoch_end", _plot_curves)
+        model.train(resume=True)
         return
-    YOLO(a.model).train(
+    model = YOLO(a.model)
+    model.add_callback("on_fit_epoch_end", _plot_curves)
+    model.train(
         data=a.data, epochs=a.epochs, imgsz=a.imgsz, batch=a.batch, device="mps",
         workers=4, seed=0, deterministic=True, patience=15,
         project=os.path.abspath("cache/yolo_runs"), name=a.name, exist_ok=True,
