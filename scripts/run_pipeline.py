@@ -11,6 +11,9 @@
 - hotspot：依序合併多個來源，後面的只補與前面不重疊的框
     yolo：該模型自動放大預測中 hotspot、信心 ≥ conf
     dino：類別無關的模組模型（多邊形）切模組 → DINOv2 同圖對照分類器（`predict.py --variant yolo_dinoctx_L3`）
+    dots：panel 模型在 IR 影像上的模組框 → 原始影像上的點狀熱點分數 ≥ conf（`src/pvvlm/hotdot.py`，不需訓練）
+  每個來源可加 `"only": "false_color" | "gray"`：只用在假色（反查過的）或灰階 IR 影像（`normalize_manifest.json`）。
+    ⚠️ Public 的成因類別有的只在灰階影像上有配對（S030、S031 各自只送一邊，文字分都是 0），換熱點時兩邊都要顧到
 - 理由句：依跨模態規則逐一指定
 YOLO 預測依權重雜湊快取在 `cache/pipeline/<雜湊>[_imgsz]/`；DINOv2 步驟快取在 `cache/pipeline/dino_<雜湊>.json`。
 
@@ -138,7 +141,7 @@ def main():
         rc = json.load(open(a.recipe))
         for part in [rc["panel"], rc["crack"]] + rc["hotspot"]:
             w = part.get("weights") or part.get("module_weights")
-            if part.get("sha256") and sha12(w) != part["sha256"]:
+            if w and part.get("sha256") and sha12(w) != part["sha256"]:
                 sys.exit(f"{w} 的 sha256 {sha12(w)} 與配方記錄的 {part['sha256']} 不符")
         pick = lambda p: {k: p.get(k, v) for k, v in DEFAULTS.items()}  # noqa: E731
         panels, _ = run_build(rc["panel"]["weights"], rc["panel"].get("imgsz", 768), pick(rc["panel"]))
@@ -147,11 +150,28 @@ def main():
         for src in rc["hotspot"]:
             if src["type"] == "dino":
                 sources.append(dino_hotspots(src, a.device, a.norm_dir))
+            elif src["type"] == "dots":
+                from pvvlm.hotdot import module_scores
+
+                hot = {}
+                for k in keys:
+                    mods = [o["points"] for o in panels[k] if o["label"] in ("solar_panel", "hotspot")]
+                    if modality_of(k) != "IR" or not mods:
+                        hot[k] = []
+                        continue
+                    sc = module_scores(cv2.imread(os.path.join(a.test_dir, k.split("test/", 1)[1])), mods)
+                    hot[k] = [{"label": "hotspot", "points": p} for p, c in zip(mods, sc) if c >= src["conf"]]
+                sources.append(hot)
             else:
                 _, pred = yolo_preds(src["weights"], src.get("imgsz", 768), a.device, images)
                 sources.append({k: [{"label": "hotspot", "points": d["q"]} for d in pred[path_of[k]]
                                     if d.get("k") == 2 and d["c"] >= src["conf"]] if modality_of(k) == "IR" else []
                                 for k in keys})
+        converted = set(json.load(open(os.path.join(a.norm_dir, "normalize_manifest.json")))["converted"])
+        for i, src in enumerate(rc["hotspot"]):
+            if src.get("only"):
+                want = src["only"] == "false_color"
+                sources[i] = {k: (v if (os.path.basename(k) in converted) == want else []) for k, v in sources[i].items()}
         sub = compose(panels, cracks, sources, pair_of)
         desc = f"配方 {a.recipe}"
     # 5. 寫檔、官方檢查、登記
