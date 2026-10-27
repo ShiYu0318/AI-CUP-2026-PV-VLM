@@ -1,0 +1,35 @@
+{
+ "_說明": "S043 為底，裂痕換成 YOLO26s-1024 最終權重的（套遠景規則後 47，S043 為 63）。 權重放在 cache/weights/（不在 repo），sha256 前 12 碼用來核對。",
+ "panel": {
+  "weights": "cache/weights/all_3cls_pal2.pt",
+  "sha256": "8a66ff008826",
+  "imgsz": 768,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5
+ },
+ "crack": {
+  "weights": "cache/weights/all_3cls_s1024_final.pt",
+  "sha256": "133d1e65c86e",
+  "imgsz": 1024,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5
+ },
+ "hotspot": [
+  {
+   "type": "dino",
+   "module_weights": "cache/weights/fold0_n768_ep1.pt",
+   "sha256": "24cafe588cfb",
+   "variant": "yolo_dinoctx_L3",
+   "module_conf": 0.5
+  },
+  {
+   "type": "yolo",
+   "weights": "cache/weights/fold0_3cls_syn2_best.pt",
+   "sha256": "7b2fcb4bc3ea",
+   "imgsz": 768,
+   "conf": 0.7
+  }
+ ]
+}
