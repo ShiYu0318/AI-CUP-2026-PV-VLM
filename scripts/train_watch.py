@@ -6,7 +6,7 @@
     open cache/yolo_runs/<名稱>/curves.png                           # 看曲線圖
 
 - 進度：整體 epoch、目前 epoch 的 batch、每步秒數、預計完成時間——從訓練 log 讀
-  （`cache/` 底下內容含 `name=<名稱>,` 的 .log；也可用 --log 指定）
+  （`cache/logs/` 底下內容含 `name=<名稱>,` 的 .log；也可用 --log 指定）
 - 曲線：每個 epoch 的 `results.csv` → `curves.png`（訓練／驗證損失、mAP、學習率）
   `scripts/yolo_train.py` 每個 epoch 結束時也會自動呼叫 `plot()` 更新這張圖
 
@@ -44,9 +44,9 @@ def read_args(run_dir):
 
 
 def find_log(name):
-    """cache/ 底下內容含 `name=<名稱>,` 的最新 .log。"""
+    """cache/logs/（及舊位置 cache/）底下內容含 `name=<名稱>,` 的最新 .log。"""
     hits = []
-    for p in glob.glob(os.path.join("cache", "*.log")):
+    for p in glob.glob(os.path.join("cache", "logs", "*.log")) + glob.glob(os.path.join("cache", "*.log")):
         with open(p, "rb") as f:
             if f"name={name},".encode() in f.read(200_000):
                 hits.append(p)

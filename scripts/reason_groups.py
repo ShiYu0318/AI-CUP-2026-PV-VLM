@@ -86,7 +86,7 @@ def main():
         print(f"{name:10s}" + "".join(f"{S[(name, k)]:8.3f}" for k in ks))
     json.dump({"groups": {k: g[k] for k in g}, "cands": cands,
                "S": {f"{a}|{b}": v for (a, b), v in S.items()}},
-              open("cache/reason_groups.json", "w"), ensure_ascii=False, indent=1)
+              open("cache/text/reason_groups.json", "w"), ensure_ascii=False, indent=1)
 
 
 if __name__ == "__main__":

@@ -92,7 +92,7 @@ def text_scorer():
 
     from pvvlm.text_score import BertScorer
 
-    rg = json.load(open("cache/reason_groups.json"))
+    rg = json.load(open("cache/text/reason_groups.json"))
     sc, cache = BertScorer(layer=8), {}
 
     def f(reason, cat):

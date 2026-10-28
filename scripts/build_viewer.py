@@ -6,7 +6,7 @@
 
 - 只讀本機的 `data/`，影像不複製、也不上傳（網頁用相對路徑 `../../data/...` 直接開）
 - 輸出 `cache/viewer/`：`index.html`（`scripts/viewer/index.html` 的複本）、`data.js`（標註）、`crops/`（小圖）
-- 成因群取自 `cache/reason_groups.json`（`scripts/reason_groups.py`）；場景分組取自官方 `train_groups.csv`
+- 成因群取自 `cache/text/reason_groups.json`（`scripts/reason_groups.py`）；場景分組取自官方 `train_groups.csv`
 """
 # ⚠️ 必須早於 numpy / torch / cv2（RESULTS.md §14.26）
 import pvvlm.repro  # noqa: F401  # isort: skip
@@ -49,7 +49,7 @@ def main():
     from pvvlm.scene import official_groups
 
     os.makedirs(os.path.join(OUT, "crops"), exist_ok=True)
-    rg = json.load(open(os.path.join("cache", "reason_groups.json"), encoding="utf-8"))["groups"]
+    rg = json.load(open(os.path.join("cache", "text", "reason_groups.json"), encoding="utf-8"))["groups"]
     group_of = {}
     for g, sents in rg.items():
         for t, n in sents.items():

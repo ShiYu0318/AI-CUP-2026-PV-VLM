@@ -39,7 +39,8 @@ def _thumbs(paths):
 
 def _cache_path(tag, indices):
     h = hashlib.sha256(("\n".join(sorted(indices)) + f"|{THUMB}").encode()).hexdigest()[:12]
-    return os.path.join("cache", f"scene_{tag}_{h}.npz")
+    os.makedirs(os.path.join("cache", "scene"), exist_ok=True)
+    return os.path.join("cache", "scene", f"scene_{tag}_{h}.npz")
 
 
 def thumbnails(root, indices):

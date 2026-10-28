@@ -84,6 +84,24 @@ kit 發布前的舊評估（`scripts/evaluate.py`、自行重建的評分 `scori
 
 ## 五、本機紀錄（不在 repo 裡）
 
+`cache/` 的結構（全部可由程式與官方資料重新產生，**權重例外**——MPS 訓練不是逐位元可重現，以 `models.tsv` 的 sha256 核對）：
+
+| 資料夾 | 內容 | 由誰產生 |
+|---|---|---|
+| `weights/` | 所有模型權重（YOLO 分割、分類、預訓練） | 訓練完複製進來 |
+| `yolo_runs/` | 每次訓練的紀錄：參數、每個 epoch 的分數、曲線圖、中途權重 | `yolo_train.py`、`module_cls.py train` |
+| `yolo/` | YOLO 訓練資料集（標註轉換、合成、色盤增強） | `yolo_data.py`、`synth_anomaly.py` |
+| `pipeline/` | 測試集預測快取（依權重雜湊）、DINOv2 步驟輸出 | `run_pipeline.py` |
+| `ocv/`、`zoomval/` | 離線驗證：官方分組／場景折的影像、標註與預測；縮小版驗證集 | `official_cv.py`、`zoomval.py` |
+| `modcls/`、`modfeat/` | 兩階段管線：模組小圖資料集、DINOv2 模組特徵 | `module_crops.py`、`module_cls.py` |
+| `viewer/` | 本機資料集瀏覽頁 | `build_viewer.py` |
+| `bl/` | 官方 baseline 偵測器在測試集上的輸出 | `baseline_dets.py` |
+| `scene/` | 場景分組用的縮圖快取 | `pvvlm.scene` |
+| `text/` | 成因群與參考句（`reason_groups.json`） | `reason_groups.py` |
+| `logs/` | 訓練與長時間執行的 log | 手動導向 |
+| `archive/` | 早期的實驗總表與影像清單，只為追溯 | — |
+
+
 `docs/`（實驗帳本、提交紀錄）與 `cache/`（gate 狀態、各變體的評測結果）
 依 README 的政策只留在本機，**不另外備份**（2026-10-07 決定）。
 
