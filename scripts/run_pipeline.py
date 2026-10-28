@@ -28,6 +28,10 @@
        IR 被任一熱點來源覆蓋 ≥ 一半 → hotspot（框蓋到多片取「p99 − 平均」最高的）；其餘 solar_panel。
        蓋不到任何模組一半的異常框丟掉（輸出只能是模組）
     3. 根因：依最終結果用跨模態規則指定
+  加 `"hotspot_classifier": {"type": "contrast", "thr": 2.3}` 時，IR 模組改由**模組本身的影像**判斷、不看任何偵測框：
+    分數 = (p99 − 平均) ÷ 同圖所有模組該值的中位數（零訓練；官方分組驗證 of1 遠景原圖 F1 .911、假色模擬 .577，
+    有訓練的分類器跨場景都崩，RESULTS.md §15.61），分數 ≥ thr → hotspot
+    可加 `"only": "false_color"`：只在假色 IR 用分類器，灰階 IR 沿用熱點來源的框（保住只在灰階有配對的成因類別）
 - 理由句：依跨模態規則逐一指定
 YOLO 預測依權重雜湊快取在 `cache/pipeline/<雜湊>[_imgsz]/`；DINOv2 步驟快取在 `cache/pipeline/dino_<雜湊>.json`。
 
@@ -113,7 +117,21 @@ def dino_hotspots(src, device, norm_dir):
     return {k: [o for o in v if o["label"] == "hotspot"] for k, v in d.items()}
 
 
-def module_first(panels, cracks, sources, keys, path_of, min_cover=0.5, dedup=0.5):
+def contrast_scores(gray, polys):
+    """每片模組的 (p99 − 平均) ÷ 同圖中位——熱點是「模組內有一塊比自己其他部分亮」且「比同圖其他模組突出」。"""
+    import numpy as np
+
+    loc = []
+    for p in polys:
+        mk = np.zeros(gray.shape, np.uint8)
+        cv2.fillPoly(mk, [np.round(np.asarray(p)).astype(np.int32)], 1)
+        v = gray[mk > 0].astype(np.float32)
+        loc.append(float(np.percentile(v, 99) - v.mean()) if v.size else 0.0)
+    loc = np.asarray(loc)
+    return loc / (np.median(loc) + 1e-6) if len(loc) >= 2 else np.zeros(len(loc))
+
+
+def module_first(panels, cracks, sources, keys, path_of, min_cover=0.5, dedup=0.5, classifier=None, converted=()):
     """競賽規則的順序：先框出每片模組，再逐片分類；回傳 (提交, 統計)。"""
     import numpy as np
 
@@ -134,6 +152,11 @@ def module_first(panels, cracks, sources, keys, path_of, min_cover=0.5, dedup=0.
         # 2. 分類
         if "/EO/" in k:
             boxes, kind = [o["points"] for o in cracks.get(k, []) if o["label"] == "crack"], "crack"
+        elif classifier and classifier.get("type") == "contrast" and (
+                classifier.get("only") != "false_color" or os.path.basename(k) in converted):
+            sc = contrast_scores(cv2.imread(path_of[k], cv2.IMREAD_GRAYSCALE), mods)
+            label = ["hotspot" if v >= classifier["thr"] else "solar_panel" for v in sc]
+            boxes, kind = [], "hotspot"
         else:
             boxes, kind = [o["points"] for src in sources for o in src.get(k, [])], "hotspot"
         gray, contrast = None, {}
@@ -302,7 +325,8 @@ def main():
                 want = src["only"] == "false_color"
                 sources[i] = {k: (v if (os.path.basename(k) in converted) == want else []) for k, v in sources[i].items()}
         if rc.get("mode") == "module_first":
-            sub, st = module_first(panels, cracks, sources, keys, path_of)
+            sub, st = module_first(panels, cracks, sources, keys, path_of, classifier=rc.get("hotspot_classifier"),
+                                   converted=converted)
             print(f"先框模組、再分類：{st}")
         else:
             sub = compose(panels, cracks, sources, pair_of)
