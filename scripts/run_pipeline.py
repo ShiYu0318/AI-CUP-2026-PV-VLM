@@ -22,6 +22,12 @@
   訓練集的熱點框都是單片模組（面積 ÷ panel 中位 95 分位 1.38），以「p99 − 平均」挑熱點模組的命中率 94.6%
 - `norm_dir`、`norm_method`（可選）：測試 IR 的轉灰階版本，例如 `data/test_set_lum`＋`bt601`（官方 baseline 的亮度公式）；
   預設 `data/test_set_norm`＋`lut`（色盤反查）。非預設版本的預測快取檔名會加上資料夾名稱
+- `"mode": "module_first"`（可選）：照競賽規則的順序「定位 → 分類 → 根因」——
+    1. 定位：panel 模型在每張影像上框到的**所有**物件都當成模組（不管它判成哪一類），類別無關去重
+    2. 分類：每片模組只判一次——EO 被裂痕框覆蓋 ≥ 一半 → crack（框蓋到多片取覆蓋比例最高的）；
+       IR 被任一熱點來源覆蓋 ≥ 一半 → hotspot（框蓋到多片取「p99 − 平均」最高的）；其餘 solar_panel。
+       蓋不到任何模組一半的異常框丟掉（輸出只能是模組）
+    3. 根因：依最終結果用跨模態規則指定
 - 理由句：依跨模態規則逐一指定
 YOLO 預測依權重雜湊快取在 `cache/pipeline/<雜湊>[_imgsz]/`；DINOv2 步驟快取在 `cache/pipeline/dino_<雜湊>.json`。
 
@@ -105,6 +111,61 @@ def dino_hotspots(src, device, norm_dir):
         subprocess.run(cmd, check=True, env=env)
     d = json.load(open(out))
     return {k: [o for o in v if o["label"] == "hotspot"] for k, v in d.items()}
+
+
+def module_first(panels, cracks, sources, keys, path_of, min_cover=0.5, dedup=0.5):
+    """競賽規則的順序：先框出每片模組，再逐片分類；回傳 (提交, 統計)。"""
+    import numpy as np
+
+    from pvvlm.official_score import to_polygon
+    from pvvlm.postprocess import assign_reasons
+
+    sub, st = {}, {"modules": 0, "crack": 0, "hotspot": 0, "drop_crack": 0, "drop_hot": 0}
+    for k in keys:
+        # 1. 定位：panel 模型的所有物件 → 模組（依輸出順序＝信心高者優先，類別無關去重）
+        mods, mp = [], []
+        for o in panels[k]:
+            p = to_polygon(o["points"])
+            if p is None or any(p.intersection(q).area > dedup * min(p.area, q.area) for q in mp):
+                continue
+            mods.append(o["points"])
+            mp.append(p)
+        label = ["solar_panel"] * len(mods)
+        # 2. 分類
+        if "/EO/" in k:
+            boxes, kind = [o["points"] for o in cracks.get(k, []) if o["label"] == "crack"], "crack"
+        else:
+            boxes, kind = [o["points"] for src in sources for o in src.get(k, [])], "hotspot"
+        gray, contrast = None, {}
+
+        def local(j):
+            nonlocal gray
+            if j not in contrast:
+                if gray is None:
+                    gray = cv2.imread(path_of[k], cv2.IMREAD_GRAYSCALE)
+                mk = np.zeros(gray.shape, np.uint8)
+                cv2.fillPoly(mk, [np.round(np.asarray(mods[j])).astype(np.int32)], 1)
+                v = gray[mk > 0].astype(np.float32)
+                contrast[j] = float(np.percentile(v, 99) - v.mean()) if v.size else 0.0
+            return contrast[j]
+
+        for b in boxes:
+            bp = to_polygon(b)
+            cover = {j: bp.intersection(m).area / m.area for j, m in enumerate(mp)
+                     if bp is not None and m.area > 0} if bp is not None else {}
+            cand = [j for j, c in cover.items() if c >= min_cover]
+            if not cand:
+                st["drop_" + ("crack" if kind == "crack" else "hot")] += 1
+                continue
+            j = max(cand, key=(lambda j: cover[j]) if kind == "crack" else local)
+            label[j] = kind
+        sub[k] = [{"label": lab, "points": m} for lab, m in zip(label, mods)]
+        st["modules"] += len(mods)
+        st["crack"] += label.count("crack")
+        st["hotspot"] += label.count("hotspot")
+    # 3. 根因
+    assign_reasons(sub, lambda k: k.replace("/EO/", "/IR/") if "/EO/" in k else k.replace("/IR/", "/EO/"))
+    return sub, st
 
 
 def snap_hotspots(sub, panels, keys, path_of, min_cover=0.5):
@@ -240,7 +301,11 @@ def main():
             if src.get("only"):
                 want = src["only"] == "false_color"
                 sources[i] = {k: (v if (os.path.basename(k) in converted) == want else []) for k, v in sources[i].items()}
-        sub = compose(panels, cracks, sources, pair_of)
+        if rc.get("mode") == "module_first":
+            sub, st = module_first(panels, cracks, sources, keys, path_of)
+            print(f"先框模組、再分類：{st}")
+        else:
+            sub = compose(panels, cracks, sources, pair_of)
         if rc.get("hotspot_snap"):
             snap_hotspots(sub, panels, keys, path_of, rc["hotspot_snap"].get("min_cover", 0.5))
         if rc.get("hotspot_cap"):
