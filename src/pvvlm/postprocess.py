@@ -4,6 +4,10 @@
 所以交叉驗證量到的分數就是正式提交會用的規則的分數。
 
 規則（依序）：
+0. （可選，`nms`）同類別內的多邊形去重：依信心由高到低，與已保留的同類框重疊面積 > nms × 較小者面積就丟掉。
+   YOLO 的 NMS 只比外接矩形，遮罩黏在一起或缺角時會留下互相交疊、甚至三角形的框（測試集 37% 的影像有）。
+   驗證集 12 份（官方 4 折原圖＋縮小、場景折）panel 平均 .8932 → .8978，12 份全部變好或持平；
+   不分類別會把裂痕框刪掉（裂痕 .330 → .313）、改成最小外接矩形反而變差（.8871，答案框有透視、不是矩形）
 1. 信心門檻：solar_panel ≥ `panel_conf`、異常 ≥ `anom_conf`
 2. 模態：EO 不送 hotspot、IR 不送 crack（kit 第 4 節：hotspot 只在 IR、crack 只在 EO）
 3. 遠景不送裂痕：該張 EO 的放大倍率 > `max_crack_scale` 時丟掉 crack（訓練集的遠景組完全沒有裂痕標註，§15.42）
@@ -31,7 +35,7 @@ SENT = {
 }
 PANEL_SPLIT = 40  # 訓練集：H2 的影像面板數中位 64～96、H3 為 16～33
 
-DEFAULTS = {"panel_conf": 0.5, "anom_conf": 0.25, "max_crack_scale": 2.5}
+DEFAULTS = {"panel_conf": 0.5, "anom_conf": 0.25, "max_crack_scale": 2.5, "nms": None}
 
 
 def upscale_factor(first_dets, width, modality, conf=0.5):
@@ -45,13 +49,30 @@ def upscale_factor(first_dets, width, modality, conf=0.5):
     return TARGET_SIDE[modality] / max(side, 1e-6)
 
 
-def build(pred, first, widths, pair_of, modality_of, panel_conf=0.5, anom_conf=0.25, max_crack_scale=2.5):
+def nms_by_class(dets, thr):
+    """同類別內的多邊形去重（重疊面積 > thr × 較小者面積），信心高者優先。"""
+    from .official_score import to_polygon
+
+    keep, polys = [], {}
+    for d in sorted(dets, key=lambda d: -d["c"]):
+        p = to_polygon(d["q"])
+        k = d.get("k", 0)
+        if p is None or any(p.intersection(q).area > thr * min(p.area, q.area) for q in polys.get(k, [])):
+            continue
+        keep.append(d)
+        polys.setdefault(k, []).append(p)
+    return keep
+
+
+def build(pred, first, widths, pair_of, modality_of, panel_conf=0.5, anom_conf=0.25, max_crack_scale=2.5, nms=None):
     """pred / first：{影像 id: YOLO 偵測}（first 是第一輪 768 的結果）；widths：{影像 id: 寬}；
     pair_of(id) → 同編號另一模態的 id；modality_of(id) → "EO" / "IR"。回傳 {影像 id: [提交物件]}。"""
     sub = {}
     for k, dets in pred.items():
         m = modality_of(k)
         keep = [d for d in dets if d["c"] >= (anom_conf if d.get("k", 0) else panel_conf)]
+        if nms is not None:
+            keep = nms_by_class(keep, nms)
         keep = [d for d in keep if not (m == "EO" and d.get("k") == 2) and not (m == "IR" and d.get("k") == 1)]
         if m == "EO" and upscale_factor(first.get(k, []), widths[k], m) > max_crack_scale:
             keep = [d for d in keep if d.get("k") != 1]
