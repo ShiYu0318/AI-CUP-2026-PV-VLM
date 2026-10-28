@@ -1,0 +1,44 @@
+{
+ "_說明": "S067 為底；假色 IR 的熱點只用模組對比 (p99 − 平均) ÷ 同圖中位 ≥ 1.4（1449 片，與 S067 的 1481 同量級）——同數量下比較對比與偵測器誰挑得準；灰階沿用 S067。 權重放在 cache/weights/（不在 repo），sha256 前 12 碼用來核對。",
+ "mode": "module_first",
+ "panel": {
+  "weights": "cache/weights/all_3cls_s1024_final.pt",
+  "sha256": "133d1e65c86e",
+  "imgsz": 1024,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5
+ },
+ "crack": {
+  "weights": "cache/weights/fold0_3cls_n768_best.pt",
+  "sha256": "02bc8d8f089b",
+  "imgsz": 768,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5
+ },
+ "hotspot": [
+  {
+   "type": "dino",
+   "module_weights": "cache/weights/fold0_n768_ep1.pt",
+   "sha256": "24cafe588cfb",
+   "variant": "yolo_dinoctx_L3",
+   "module_conf": 0.5
+  },
+  {
+   "type": "yolo",
+   "weights": "cache/weights/fold0_3cls_syn2_best.pt",
+   "sha256": "7b2fcb4bc3ea",
+   "imgsz": 768,
+   "conf": 0.7
+  }
+ ],
+ "hotspot_classifier": {
+  "type": "contrast",
+  "thr": 1.4,
+  "only": "false_color",
+  "combine": "replace"
+ }
+}

@@ -32,6 +32,7 @@
     分數 = (p99 − 平均) ÷ 同圖所有模組該值的中位數（零訓練；官方分組驗證 of1 遠景原圖 F1 .911、假色模擬 .577，
     有訓練的分類器跨場景都崩，RESULTS.md §15.61），分數 ≥ thr → hotspot
     可加 `"only": "false_color"`：只在假色 IR 用分類器，灰階 IR 沿用熱點來源的框（保住只在灰階有配對的成因類別）
+    `"combine"`：`replace`（預設，只看分數）／`and`（偵測器覆蓋且分數 ≥ thr）／`or`（任一成立）
 - 理由句：依跨模態規則逐一指定
 YOLO 預測依權重雜湊快取在 `cache/pipeline/<雜湊>[_imgsz]/`；DINOv2 步驟快取在 `cache/pipeline/dino_<雜湊>.json`。
 
@@ -152,11 +153,6 @@ def module_first(panels, cracks, sources, keys, path_of, min_cover=0.5, dedup=0.
         # 2. 分類
         if "/EO/" in k:
             boxes, kind = [o["points"] for o in cracks.get(k, []) if o["label"] == "crack"], "crack"
-        elif classifier and classifier.get("type") == "contrast" and (
-                classifier.get("only") != "false_color" or os.path.basename(k) in converted):
-            sc = contrast_scores(cv2.imread(path_of[k], cv2.IMREAD_GRAYSCALE), mods)
-            label = ["hotspot" if v >= classifier["thr"] else "solar_panel" for v in sc]
-            boxes, kind = [], "hotspot"
         else:
             boxes, kind = [o["points"] for src in sources for o in src.get(k, [])], "hotspot"
         gray, contrast = None, {}
@@ -182,6 +178,15 @@ def module_first(panels, cracks, sources, keys, path_of, min_cover=0.5, dedup=0.
                 continue
             j = max(cand, key=(lambda j: cover[j]) if kind == "crack" else local)
             label[j] = kind
+        if ("/IR/" in k and classifier and classifier.get("type") == "contrast"
+                and (classifier.get("only") != "false_color" or os.path.basename(k) in converted)):
+            sc = contrast_scores(cv2.imread(path_of[k], cv2.IMREAD_GRAYSCALE), mods)
+            hot = [v >= classifier["thr"] for v in sc]
+            det = [lab == "hotspot" for lab in label]
+            comb = classifier.get("combine", "replace")
+            pick = hot if comb == "replace" else ([a and b for a, b in zip(det, hot)] if comb == "and"
+                                                  else [a or b for a, b in zip(det, hot)])
+            label = ["hotspot" if x else "solar_panel" for x in pick]
         sub[k] = [{"label": lab, "points": m} for lab, m in zip(label, mods)]
         st["modules"] += len(mods)
         st["crack"] += label.count("crack")
