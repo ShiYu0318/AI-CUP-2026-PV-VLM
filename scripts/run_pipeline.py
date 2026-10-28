@@ -12,8 +12,11 @@
     yolo：該模型自動放大預測中 hotspot、信心 ≥ conf
     dino：類別無關的模組模型（多邊形）切模組 → DINOv2 同圖對照分類器（`predict.py --variant yolo_dinoctx_L3`）
     dots：panel 模型在 IR 影像上的模組框 → 原始影像上的點狀熱點分數 ≥ conf（`src/pvvlm/hotdot.py`，不需訓練）
+    modules：panel 模型在 IR 影像上的**每一片**模組（探針：估計熱點總數與模組框能框中的上限）
   每個來源可加 `"only": "false_color" | "gray"`：只用在假色（反查過的）或灰階 IR 影像（`normalize_manifest.json`）。
     ⚠️ Public 的成因類別有的只在灰階影像上有配對（S030、S031 各自只送一邊，文字分都是 0），換熱點時兩邊都要顧到
+- `hotspot_cap`（可選）：`{"k": 3, "only": "false_color"}`——每張影像只留前 k 個熱點，其餘退回 solar_panel；
+  排序依 yolo 來源中重疊框（IoU > .5）的最高信心，沒有 yolo 框的熱點排最後
 - 理由句：依跨模態規則逐一指定
 YOLO 預測依權重雜湊快取在 `cache/pipeline/<雜湊>[_imgsz]/`；DINOv2 步驟快取在 `cache/pipeline/dino_<雜湊>.json`。
 
@@ -146,10 +149,14 @@ def main():
         pick = lambda p: {k: p.get(k, v) for k, v in DEFAULTS.items()}  # noqa: E731
         panels, _ = run_build(rc["panel"]["weights"], rc["panel"].get("imgsz", 768), pick(rc["panel"]))
         cracks, _ = run_build(rc["crack"]["weights"], rc["crack"].get("imgsz", 768), pick(rc["crack"]))
-        sources = []
+        sources, scored = [], []
         for src in rc["hotspot"]:
             if src["type"] == "dino":
                 sources.append(dino_hotspots(src, a.device, a.norm_dir))
+            elif src["type"] == "modules":
+                sources.append({k: [{"label": "hotspot", "points": o["points"]} for o in panels[k]
+                                    if o["label"] in ("solar_panel", "hotspot")] if modality_of(k) == "IR" else []
+                                for k in keys})
             elif src["type"] == "dots":
                 from pvvlm.hotdot import module_scores
 
@@ -164,6 +171,7 @@ def main():
                 sources.append(hot)
             else:
                 _, pred = yolo_preds(src["weights"], src.get("imgsz", 768), a.device, images)
+                scored.append({k: [(d["q"], d["c"]) for d in pred[path_of[k]] if d.get("k") == 2] for k in keys})
                 sources.append({k: [{"label": "hotspot", "points": d["q"]} for d in pred[path_of[k]]
                                     if d.get("k") == 2 and d["c"] >= src["conf"]] if modality_of(k) == "IR" else []
                                 for k in keys})
@@ -173,6 +181,23 @@ def main():
                 want = src["only"] == "false_color"
                 sources[i] = {k: (v if (os.path.basename(k) in converted) == want else []) for k, v in sources[i].items()}
         sub = compose(panels, cracks, sources, pair_of)
+        if rc.get("hotspot_cap"):
+            from pvvlm.geometry import iou
+            from pvvlm.postprocess import assign_reasons
+
+            cap = rc["hotspot_cap"]
+            for k in keys:
+                if cap.get("only") and (os.path.basename(k) in converted) != (cap["only"] == "false_color"):
+                    continue
+                hs = [o for o in sub[k] if o["label"] == "hotspot"]
+                if len(hs) <= cap["k"]:
+                    continue
+                conf = lambda o: max([c for sc in scored for q, c in sc.get(k, []) if iou(o["points"], q) > .5] or [0.0])  # noqa: E731
+                drop = sorted(hs, key=conf, reverse=True)[cap["k"]:]
+                for o in drop:
+                    o["label"] = "solar_panel"
+                    o.pop("reason", None)
+            assign_reasons(sub, pair_of)
         desc = f"配方 {a.recipe}"
     # 5. 寫檔、官方檢查、登記
     out = a.out or os.path.join("submissions", f"_pending_pipeline_{os.getpid()}.json")
