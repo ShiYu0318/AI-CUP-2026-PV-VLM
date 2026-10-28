@@ -4,7 +4,8 @@
     .venv-yolo/bin/python scripts/module_cls.py eval  --data cache/modcls/IR_f0 --weights cache/yolo_runs/cls/IR_f0_s/weights/best.pt
 
 - 資料由 `scripts/module_crops.py` 產生（Ultralytics 分類格式）
-- eval：驗證小圖 → 異常機率 → 模組層級 AUC／AP／最佳 F1，原圖與假色模擬分開算（`val_meta.json`）
+- eval：`.venv-yolo` 推論出異常機率（`val_probs_*.npz`）→ 自動交給 `.venv-repro` 用 sklearn 算模組層級 AUC／AP／最佳 F1，
+  原圖與假色模擬分開（`val_meta.json`）。`.venv-yolo` 刻意不裝 sklearn／scipy（版本鎖定、與主管線隔離）
 ⚠️ 訓練期間不要並行其他吃記憶體的工作（24 GB 機器；記憶 no-concurrent-jobs-during-training）
 """
 import argparse
@@ -42,39 +43,44 @@ def probs(weights, files, device, batch=64):
     return np.array(out)
 
 
-def roc_auc_score(y, p):
-    """numpy 版（`.venv-yolo` 沒有 sklearn／scipy，套件版本鎖定，不為了算指標加套件）；同分取平均名次。"""
-    u, inv, cnt = np.unique(p, return_inverse=True, return_counts=True)
-    r = (np.cumsum(cnt) - (cnt - 1) / 2.0)[inv]
-    n1 = y.sum()
-    n0 = len(y) - n1
-    return float((r[y == 1].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
-
-
-def average_precision_score(y, p):
-    o = np.argsort(-p, kind="stable")
-    y = y[o]
-    tp = np.cumsum(y)
-    prec = tp / np.arange(1, len(y) + 1)
-    return float((prec * y).sum() / max(y.sum(), 1))
-
-
-def evaluate(a):
-
+def predict_val(a):
+    """（`.venv-yolo`）驗證小圖 → 異常機率，連同標籤存成 `<data>/val_probs_<run>.npz`；指標交給 `.venv-repro` 算。"""
     meta = json.load(open(os.path.join(a.data, "val_meta.json")))
     anom = next(d for d in os.listdir(os.path.join(a.data, "val")) if d != "normal")
     files = [os.path.join(a.data, "val", anom if m["y"] else "normal", m["f"]) for m in meta]
     p = probs(a.weights, files, a.device)
-    y = np.array([m["y"] for m in meta])
-    pal = np.array([m["palette"] for m in meta])
+    run = os.path.basename(os.path.dirname(os.path.dirname(a.weights)))
+    out = os.path.join(a.data, f"val_probs_{run}.npz")
+    np.savez(out, p=p, y=np.array([m["y"] for m in meta]), palette=np.array([m["palette"] for m in meta]))
+    print(f"已寫出 {out}")
+    return out
+
+
+def score(path):
+    """（`.venv-repro`，有 sklearn）模組層級 AUC／AP／最佳 F1，原圖與假色模擬分開。
+
+    為什麼不在 `.venv-yolo` 算：那個環境刻意不裝 sklearn／scipy（版本鎖定、與主管線隔離）；
+    自己用 numpy 寫的 AP 在機率大量同分（分類器常飽和在 0／1）時與 sklearn 不一致（.5798 對 .5339）。
+    """
+    from sklearn.metrics import average_precision_score, roc_auc_score
+
+    d = np.load(path)
+    p, y, pal = d["p"], d["y"], d["palette"]
     for name, sel in (("原圖", ~pal), ("假色模擬", pal)):
         if sel.sum() == 0 or y[sel].sum() == 0:
             continue
         yy, pp = y[sel], p[sel]
         f1 = max((2 * ((pp >= t) & (yy == 1)).sum() / ((pp >= t).sum() + yy.sum()), t) for t in np.unique(pp))
-        print(f"{name:6s} 模組 {len(yy)}、{anom} {yy.sum()}｜AUC {roc_auc_score(yy, pp):.3f}  AP {average_precision_score(yy, pp):.3f}"
+        print(f"{name:6s} 模組 {len(yy)}、異常 {yy.sum()}｜AUC {roc_auc_score(yy, pp):.3f}  AP {average_precision_score(yy, pp):.3f}"
               f"  最佳 F1 {f1[0]:.3f}（門檻 {f1[1]:.3f}）")
-    np.save(os.path.join(a.data, f"val_probs_{os.path.basename(os.path.dirname(os.path.dirname(a.weights)))}.npy"), p)
+
+
+def evaluate(a):
+    """先在 `.venv-yolo` 推論，再交給 `.venv-repro` 算指標。"""
+    import subprocess
+
+    out = predict_val(a)
+    subprocess.run([os.path.join(".venv-repro", "bin", "python"), os.path.abspath(__file__), "score", out], check=True)
 
 
 def main():
@@ -91,8 +97,15 @@ def main():
     e.add_argument("--data", required=True)
     e.add_argument("--weights", required=True)
     e.add_argument("--device", default="mps")
+    sc = sp.add_parser("score", help="（.venv-repro）讀 val_probs_*.npz 算指標")
+    sc.add_argument("path")
     a = ap.parse_args()
-    train(a) if a.cmd == "train" else evaluate(a)
+    if a.cmd == "train":
+        train(a)
+    elif a.cmd == "eval":
+        evaluate(a)
+    else:
+        score(a.path)
 
 
 if __name__ == "__main__":
