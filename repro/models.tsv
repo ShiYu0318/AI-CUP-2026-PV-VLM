@@ -7,3 +7,4 @@ cache/weights/fold0_3cls_syn2_best.pt	sha256:7b2fcb4bc3eafb71	# 三類 YOLO26n-s
 cache/weights/all_3cls_n768_last.pt	sha256:881b040b44a99183	# 三類 YOLO26n-seg（scripts/yolo_train.py；見 RESULTS.md §15.26～§15.35）
 cache/weights/fold0_n768_ep7.pt	sha256:d7168567e6a1f657	# 類別無關 YOLO26n-seg，fold0 的 epoch7（train_args/fold0_n768.yaml）；三類模型的起點
 cache/weights/all_3cls_pal2.pt	sha256:8a66ff008826fed5	# 三類、全資料＋色盤來回增強（synth_anomaly.py --palette-only --testlike）；fold0_n768_ep7 起 12 epoch（train_args/all_3cls_pal2.yaml）；S043 的 panel
+cache/weights/yolo26s-cls.pt	sha256:816790029d5df3fe	# Ultralytics v8.4.0 release 的 ImageNet 預訓練分類權重；兩階段管線的模組分類器起點（scripts/module_cls.py）

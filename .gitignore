@@ -5,6 +5,9 @@
 /runs/
 /submissions/
 
+# Ultralytics 只給檔名時會把預訓練權重下載到目前資料夾；權重一律放 cache/weights/
+/*.pt
+
 # 虛擬環境
 .venv-repro/
 .venv-yolo/
