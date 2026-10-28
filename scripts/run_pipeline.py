@@ -118,131 +118,6 @@ def dino_hotspots(src, device, norm_dir):
     return {k: [o for o in v if o["label"] == "hotspot"] for k, v in d.items()}
 
 
-def contrast_scores(gray, polys):
-    """每片模組的 (p99 − 平均) ÷ 同圖中位——熱點是「模組內有一塊比自己其他部分亮」且「比同圖其他模組突出」。"""
-    import numpy as np
-
-    loc = []
-    for p in polys:
-        mk = np.zeros(gray.shape, np.uint8)
-        cv2.fillPoly(mk, [np.round(np.asarray(p)).astype(np.int32)], 1)
-        v = gray[mk > 0].astype(np.float32)
-        loc.append(float(np.percentile(v, 99) - v.mean()) if v.size else 0.0)
-    loc = np.asarray(loc)
-    return loc / (np.median(loc) + 1e-6) if len(loc) >= 2 else np.zeros(len(loc))
-
-
-def module_first(panels, cracks, sources, keys, path_of, min_cover=0.5, dedup=0.5, classifier=None, converted=()):
-    """競賽規則的順序：先框出每片模組，再逐片分類；回傳 (提交, 統計)。"""
-    import numpy as np
-
-    from pvvlm.official_score import to_polygon
-    from pvvlm.postprocess import assign_reasons
-
-    sub, st = {}, {"modules": 0, "crack": 0, "hotspot": 0, "drop_crack": 0, "drop_hot": 0}
-    for k in keys:
-        # 1. 定位：panel 模型的所有物件 → 模組（依輸出順序＝信心高者優先，類別無關去重）
-        mods, mp = [], []
-        for o in panels[k]:
-            p = to_polygon(o["points"])
-            if p is None or any(p.intersection(q).area > dedup * min(p.area, q.area) for q in mp):
-                continue
-            mods.append(o["points"])
-            mp.append(p)
-        label = ["solar_panel"] * len(mods)
-        # 2. 分類
-        if "/EO/" in k:
-            boxes, kind = [o["points"] for o in cracks.get(k, []) if o["label"] == "crack"], "crack"
-        else:
-            boxes, kind = [o["points"] for src in sources for o in src.get(k, [])], "hotspot"
-        gray, contrast = None, {}
-
-        def local(j):
-            nonlocal gray
-            if j not in contrast:
-                if gray is None:
-                    gray = cv2.imread(path_of[k], cv2.IMREAD_GRAYSCALE)
-                mk = np.zeros(gray.shape, np.uint8)
-                cv2.fillPoly(mk, [np.round(np.asarray(mods[j])).astype(np.int32)], 1)
-                v = gray[mk > 0].astype(np.float32)
-                contrast[j] = float(np.percentile(v, 99) - v.mean()) if v.size else 0.0
-            return contrast[j]
-
-        for b in boxes:
-            bp = to_polygon(b)
-            cover = {j: bp.intersection(m).area / m.area for j, m in enumerate(mp)
-                     if bp is not None and m.area > 0} if bp is not None else {}
-            cand = [j for j, c in cover.items() if c >= min_cover]
-            if not cand:
-                st["drop_" + ("crack" if kind == "crack" else "hot")] += 1
-                continue
-            j = max(cand, key=(lambda j: cover[j]) if kind == "crack" else local)
-            label[j] = kind
-        if ("/IR/" in k and classifier and classifier.get("type") == "contrast"
-                and (classifier.get("only") != "false_color" or os.path.basename(k) in converted)):
-            sc = contrast_scores(cv2.imread(path_of[k], cv2.IMREAD_GRAYSCALE), mods)
-            hot = [v >= classifier["thr"] for v in sc]
-            det = [lab == "hotspot" for lab in label]
-            comb = classifier.get("combine", "replace")
-            pick = hot if comb == "replace" else ([a and b for a, b in zip(det, hot)] if comb == "and"
-                                                  else [a or b for a, b in zip(det, hot)])
-            label = ["hotspot" if x else "solar_panel" for x in pick]
-        sub[k] = [{"label": lab, "points": m} for lab, m in zip(label, mods)]
-        st["modules"] += len(mods)
-        st["crack"] += label.count("crack")
-        st["hotspot"] += label.count("hotspot")
-    # 3. 根因
-    assign_reasons(sub, lambda k: k.replace("/EO/", "/IR/") if "/EO/" in k else k.replace("/IR/", "/EO/"))
-    return sub, st
-
-
-def snap_hotspots(sub, panels, keys, path_of, min_cover=0.5):
-    """熱點框 → panel 模型的單片模組框（就地修改），並重建該影像的 solar_panel（去掉與熱點重疊的模組）。
-
-    成因句沿用原本的熱點（只改框、不改句子）：H2／H3 依模組數判定，重建 panel 會讓模組數跨過門檻而改句；
-    裂痕的句子只看同編號 IR 有沒有熱點，對齊不改變這件事。
-    """
-    import numpy as np
-
-    from pvvlm.geometry import iou
-    from pvvlm.official_score import to_polygon
-
-    for k in keys:
-        if "/IR/" not in k:
-            continue
-        hs = [o for o in sub[k] if o["label"] == "hotspot"]
-        mods = [o["points"] for o in panels[k] if o["label"] in ("solar_panel", "hotspot")]
-        if not hs or not mods:
-            continue
-        gray = cv2.imread(path_of[k], cv2.IMREAD_GRAYSCALE)
-        mp = [to_polygon(m) for m in mods]
-        contrast = {}
-
-        def local(j):
-            if j not in contrast:
-                mk = np.zeros(gray.shape, np.uint8)
-                cv2.fillPoly(mk, [np.round(np.asarray(mods[j])).astype(np.int32)], 1)
-                v = gray[mk > 0].astype(np.float32)
-                contrast[j] = float(np.percentile(v, 99) - v.mean()) if v.size else 0.0
-            return contrast[j]
-
-        chosen = []
-        for h in hs:
-            hp = to_polygon(h["points"])
-            cand = [j for j, m in enumerate(mp) if hp is not None and m is not None and m.area > 0
-                    and hp.intersection(m).area / m.area >= min_cover]
-            if not cand:
-                chosen.append((h["points"], h.get("reason")))
-                continue
-            j = max(cand, key=local)
-            if not any(iou(mods[j], c) > .5 for c, _ in chosen):
-                chosen.append((mods[j], h.get("reason")))
-        out = [o for o in sub[k] if o["label"] not in ("hotspot", "solar_panel")]
-        out += [{"label": "solar_panel", "points": m} for m in mods if not any(iou(m, c) > .5 for c, _ in chosen)]
-        out += [{"label": "hotspot", "points": c, "reason": r} for c, r in chosen]
-        sub[k] = out
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--weights", default=None, help="單一模型模式")
@@ -276,6 +151,7 @@ def main():
     widths = {k: cv2.imread(path_of[k], cv2.IMREAD_UNCHANGED).shape[1] for k in keys}
     pair_of = lambda k: k.replace("/EO/", "/IR/") if "/EO/" in k else k.replace("/IR/", "/EO/")  # noqa: E731
     modality_of = lambda k: "EO" if "/EO/" in k else "IR"  # noqa: E731
+    gray_of = lambda k: cv2.imread(path_of[k], cv2.IMREAD_GRAYSCALE)  # noqa: E731
 
     def run_build(weights, imgsz, params):
         first, pred = yolo_preds(weights, imgsz, a.device, images, norm_suffix(a.norm_dir))
@@ -330,13 +206,17 @@ def main():
                 want = src["only"] == "false_color"
                 sources[i] = {k: (v if (os.path.basename(k) in converted) == want else []) for k, v in sources[i].items()}
         if rc.get("mode") == "module_first":
-            sub, st = module_first(panels, cracks, sources, keys, path_of, classifier=rc.get("hotspot_classifier"),
+            from pvvlm.modules import module_first
+
+            sub, st = module_first(panels, cracks, sources, keys, gray_of, classifier=rc.get("hotspot_classifier"),
                                    converted=converted)
             print(f"先框模組、再分類：{st}")
         else:
             sub = compose(panels, cracks, sources, pair_of)
         if rc.get("hotspot_snap"):
-            snap_hotspots(sub, panels, keys, path_of, rc["hotspot_snap"].get("min_cover", 0.5))
+            from pvvlm.modules import snap_hotspots
+
+            snap_hotspots(sub, panels, keys, gray_of, rc["hotspot_snap"].get("min_cover", 0.5))
         if rc.get("hotspot_cap"):
             from pvvlm.geometry import iou
             from pvvlm.postprocess import assign_reasons

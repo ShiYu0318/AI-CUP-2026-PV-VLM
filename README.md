@@ -85,6 +85,8 @@ src/pvvlm/          核心函式庫
   geometry.py         多邊形面積、交集、IoU
   official_score.py   官方評分（依 evaluation kit 第 5～7 節逐條實作）
   postprocess.py      偵測結果 → 提交物件的後處理、多來源組合、成因句規則
+  modules.py          先框模組、再逐片分類（競賽規則的順序）
+  hotdot.py           點狀熱點分數（零訓練）
   text_score.py       BERTScore 與代理指標
   scene.py            場景分組與交叉驗證切分
   palette.py          熱影像假色色盤 → 灰階
@@ -106,7 +108,7 @@ scripts/            指令列工具
   yolo_predict.py     YOLO 推論（含依模組大小自動放大）
   synth_anomaly.py    合成異常樣本（資料增強）
   envcheck.py         驗證環境是否逐位元可重現
-  …                   其餘為輔助與分析用的腳本
+  …                   完整索引見 scripts/README.md
 
 tests/              單元測試
 baseline/           官方 Baseline 的原始碼與說明（權重不在 repo，從致謝的連結下載）
@@ -146,7 +148,12 @@ data/
   test_set/                        官方測試集
   evaluation_kit/                  官方 evaluation kit（test_images.csv、make_submission.py、評分說明）
   SolarDefectDataset_supplement/   資料集補充說明與 train_groups.csv（訓練影格的場景分組）
+  test_set_norm/                   （產生的）測試集 IR 轉灰階：假色色盤反查（scripts/normalize_ir.py）
+  test_set_lum/                    （產生的）同上，用官方 baseline 的亮度公式（--method bt601）
 ```
+
+`test_set_norm`、`test_set_lum` 由程式產生；未轉換的影像是指向 `test_set` 的硬連結，幾乎不佔空間。
+⚠️ 不要搬動：測試集預測的快取以影像的絕對路徑為鍵，搬動後快取全部失效。
 
 ### 常用指令
 

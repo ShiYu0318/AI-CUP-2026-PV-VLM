@@ -1,0 +1,60 @@
+import numpy as np
+
+from pvvlm.modules import contrast_scores, module_first
+
+SQ = lambda x0, y0, s=40: [[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]]  # noqa: E731
+MODS = [SQ(0, 0), SQ(50, 0), SQ(100, 0), SQ(150, 0)]
+IR, EO = "test/IR/image/t.jpg", "test/EO/image/t.jpg"
+
+
+def gray_with_hot(j):
+    g = np.full((60, 200), 100, np.uint8)
+    x0 = MODS[j][0][0]
+    g[15:22, x0 + 15:x0 + 22] = 250  # 第 j 片模組內的一小塊亮點
+    return g
+
+
+def run(sources, cracks=None, classifier=None, hot=2):
+    panels = {IR: [{"label": "solar_panel", "points": m} for m in MODS],
+              EO: [{"label": "solar_panel", "points": m} for m in MODS]}
+    return module_first(panels, cracks or {}, sources, [EO, IR], lambda k: gray_with_hot(hot),
+                        classifier=classifier, converted={"t.jpg"})
+
+
+def labels(sub, k):
+    return [o["label"] for o in sub[k]]
+
+
+def test_contrast_scores_hot_module_stands_out():
+    sc = contrast_scores(gray_with_hot(2), MODS)
+    assert np.argmax(sc) == 2 and sc[2] > 2 * np.median(sc)
+
+
+def test_each_module_output_once_and_duplicates_removed():
+    panels = {IR: [{"label": "solar_panel", "points": m} for m in MODS + [MODS[0]]], EO: []}
+    sub, st = module_first(panels, {}, [], [IR], lambda k: gray_with_hot(2))
+    assert len(sub[IR]) == 4 and st["modules"] == 4
+
+
+def test_box_covering_two_modules_picks_the_hotter_one():
+    box = [[45, 0], [140, 0], [140, 40], [45, 40]]  # 蓋住第 1、2 片
+    sub, _ = run([{IR: [{"label": "hotspot", "points": box}]}], hot=2)
+    assert labels(sub, IR) == ["solar_panel", "solar_panel", "hotspot", "solar_panel"]
+
+
+def test_crack_goes_to_the_most_covered_module_and_orphans_are_dropped():
+    cracks = {EO: [{"label": "crack", "points": [[52, 2], [88, 2], [88, 38], [52, 38]]},
+                   {"label": "crack", "points": [[300, 300], [320, 300], [320, 320], [300, 320]]}]}
+    sub, st = run([], cracks=cracks)
+    assert labels(sub, EO) == ["solar_panel", "crack", "solar_panel", "solar_panel"] and st["drop_crack"] == 1
+    assert sub[EO][1]["reason"]  # 異常都有根因句
+
+
+def test_classifier_combine_modes():
+    det = [{IR: [{"label": "hotspot", "points": MODS[0]}]}]  # 偵測器說第 0 片、亮點在第 2 片
+    rep = run(det, classifier={"type": "contrast", "thr": 2.0, "combine": "replace"})[0]
+    both = run(det, classifier={"type": "contrast", "thr": 2.0, "combine": "and"})[0]
+    either = run(det, classifier={"type": "contrast", "thr": 2.0, "combine": "or"})[0]
+    assert labels(rep, IR) == ["solar_panel", "solar_panel", "hotspot", "solar_panel"]
+    assert labels(both, IR) == ["solar_panel"] * 4
+    assert labels(either, IR) == ["hotspot", "solar_panel", "hotspot", "solar_panel"]
