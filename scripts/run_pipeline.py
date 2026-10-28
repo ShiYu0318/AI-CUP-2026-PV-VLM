@@ -20,6 +20,8 @@
 - `hotspot_snap`（可選）：`{"min_cover": 0.5}`——每個熱點換成它覆蓋到的 panel 模型模組框（模組有 ≥ min_cover 落在熱點框內）；
   覆蓋到多片時（syn2 有 40% 的框大於模組 1.4 倍、一次框兩片）挑局部亮點最強（p99 − 平均，正規化後 IR）的那片。
   訓練集的熱點框都是單片模組（面積 ÷ panel 中位 95 分位 1.38），以「p99 − 平均」挑熱點模組的命中率 94.6%
+- `norm_dir`、`norm_method`（可選）：測試 IR 的轉灰階版本，例如 `data/test_set_lum`＋`bt601`（官方 baseline 的亮度公式）；
+  預設 `data/test_set_norm`＋`lut`（色盤反查）。非預設版本的預測快取檔名會加上資料夾名稱
 - 理由句：依跨模態規則逐一指定
 YOLO 預測依權重雜湊快取在 `cache/pipeline/<雜湊>[_imgsz]/`；DINOv2 步驟快取在 `cache/pipeline/dino_<雜湊>.json`。
 
@@ -59,10 +61,16 @@ def sha12(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()[:12]
 
 
-def yolo_preds(weights, imgsz, device, images):
-    """第一輪（imgsz）＋依模組大小自動放大的第二輪；依權重雜湊快取。回傳 (first, pred)。"""
+def norm_suffix(norm_dir):
+    """非預設的測試影像資料夾（例如亮度公式版 data/test_set_lum）→ 快取檔名後綴，避免誤用另一份影像的預測。"""
+    name = os.path.basename(os.path.normpath(norm_dir))
+    return "" if name == "test_set_norm" else f"_{name}"
+
+
+def yolo_preds(weights, imgsz, device, images, sfx=""):
+    """第一輪（imgsz）＋依模組大小自動放大的第二輪；依權重雜湊（＋影像資料夾後綴）快取。回傳 (first, pred)。"""
     tag = sha12(weights)
-    work = os.path.join("cache", "pipeline", tag if imgsz == 768 else f"{tag}_{imgsz}")
+    work = os.path.join("cache", "pipeline", (tag if imgsz == 768 else f"{tag}_{imgsz}") + sfx)
     os.makedirs(work, exist_ok=True)
     p768, pad = os.path.join(work, "pred768.json"), os.path.join(work, "pred_ad.json")
     if not os.path.exists(p768):
@@ -78,19 +86,19 @@ def yolo_preds(weights, imgsz, device, images):
 
 def dino_hotspots(src, device, norm_dir):
     """類別無關模組模型（多邊形、768、一輪）切模組 → DINOv2 同圖對照分類器；回傳 {key: [hotspot 物件]}。"""
-    tag = sha12(src["module_weights"])
-    out = os.path.join("cache", "pipeline", f"dino_{tag}.json")
+    tag, sfx = sha12(src["module_weights"]), norm_suffix(norm_dir)
+    out = os.path.join("cache", "pipeline", f"dino_{tag}{sfx}.json")
     if not os.path.exists(out):
         work = os.path.join("cache", "pipeline", f"{tag}_poly")
         os.makedirs(work, exist_ok=True)
         for name, glob_ in (("train", os.path.join("data", "train_set", "train", "*", "image", "*.jpg")),
-                            ("test", os.path.join(norm_dir, "*", "image", "*.jpg"))):
+                            ("test" + sfx, os.path.join(norm_dir, "*", "image", "*.jpg"))):
             p = os.path.join(work, f"{name}.json")
             if not os.path.exists(p):
                 sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", src["module_weights"], "--images", glob_,
                     "--shape", "poly", "--out", p, "--device", device])
         env = dict(os.environ, PVVLM_YOLO_CONF=str(src.get("module_conf", 0.5)), PVVLM_NO_REGISTER="1",
-                   PVVLM_YOLO_PRED=os.path.join(work, "train.json") + ":" + os.path.join(work, "test.json"))
+                   PVVLM_YOLO_PRED=os.path.join(work, "train.json") + ":" + os.path.join(work, f"test{sfx}.json"))
         cmd = [sys.executable, "-u", "scripts/predict.py", "--variant", src.get("variant", "yolo_dinoctx_L3"),
                "--test-dir", norm_dir, "--out", out]
         print("$ " + " ".join(cmd), flush=True)
@@ -166,9 +174,12 @@ def main():
     pvvlm.repro.pin_runtime()
     from pvvlm.postprocess import DEFAULTS, build, compose
 
+    rc = json.load(open(a.recipe)) if a.recipe else {}
+    a.norm_dir = rc.get("norm_dir", a.norm_dir)
     # 1. IR 正規化
     if not os.path.exists(os.path.join(a.norm_dir, "normalize_manifest.json")):
-        sh([sys.executable, "scripts/normalize_ir.py", "--src", a.test_dir, "--dst", a.norm_dir])
+        sh([sys.executable, "scripts/normalize_ir.py", "--src", a.test_dir, "--dst", a.norm_dir,
+            "--method", rc.get("norm_method", "lut")])
     images = os.path.join(a.norm_dir, "*", "image", "*.jpg")
     with open(os.path.join(KIT, "test_images.csv"), encoding="utf-8") as f:
         keys = [r["filename"] for r in csv.DictReader(f)]
@@ -178,7 +189,7 @@ def main():
     modality_of = lambda k: "EO" if "/EO/" in k else "IR"  # noqa: E731
 
     def run_build(weights, imgsz, params):
-        first, pred = yolo_preds(weights, imgsz, a.device, images)
+        first, pred = yolo_preds(weights, imgsz, a.device, images, norm_suffix(a.norm_dir))
         missing = [k for k in keys if path_of[k] not in pred]
         if missing:
             sys.exit(f"YOLO 預測缺 {len(missing)} 張影像（例如 {missing[0]}）")
@@ -191,7 +202,6 @@ def main():
         sub, _ = run_build(a.weights, a.imgsz, params)
         desc = f"權重 {a.weights}（{sha12(a.weights)}）、參數 {params}"
     else:
-        rc = json.load(open(a.recipe))
         for part in [rc["panel"], rc["crack"]] + rc["hotspot"]:
             w = part.get("weights") or part.get("module_weights")
             if w and part.get("sha256") and sha12(w) != part["sha256"]:
@@ -220,7 +230,7 @@ def main():
                     hot[k] = [{"label": "hotspot", "points": p} for p, c in zip(mods, sc) if c >= src["conf"]]
                 sources.append(hot)
             else:
-                _, pred = yolo_preds(src["weights"], src.get("imgsz", 768), a.device, images)
+                _, pred = yolo_preds(src["weights"], src.get("imgsz", 768), a.device, images, norm_suffix(a.norm_dir))
                 scored.append({k: [(d["q"], d["c"]) for d in pred[path_of[k]] if d.get("k") == 2] for k in keys})
                 sources.append({k: [{"label": "hotspot", "points": d["q"]} for d in pred[path_of[k]]
                                     if d.get("k") == 2 and d["c"] >= src["conf"]] if modality_of(k) == "IR" else []

@@ -1,0 +1,37 @@
+{
+ "_說明": "與 S052 完全相同的配方，只把測試集假色 IR 改用官方 baseline 的轉灰階（BT.601 亮度公式，tools/ir_gray.py 的判斷與公式）；panel、syn2、DINOv2 都在新影像上重跑，裂痕只用 EO 不受影響。 權重放在 cache/weights/（不在 repo），sha256 前 12 碼用來核對。",
+ "panel": {
+  "weights": "cache/weights/all_3cls_s1024_final.pt",
+  "sha256": "133d1e65c86e",
+  "imgsz": 1024,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5
+ },
+ "crack": {
+  "weights": "cache/weights/fold0_3cls_n768_best.pt",
+  "sha256": "02bc8d8f089b",
+  "imgsz": 768,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5
+ },
+ "hotspot": [
+  {
+   "type": "dino",
+   "module_weights": "cache/weights/fold0_n768_ep1.pt",
+   "sha256": "24cafe588cfb",
+   "variant": "yolo_dinoctx_L3",
+   "module_conf": 0.5
+  },
+  {
+   "type": "yolo",
+   "weights": "cache/weights/fold0_3cls_syn2_best.pt",
+   "sha256": "7b2fcb4bc3ea",
+   "imgsz": 768,
+   "conf": 0.7
+  }
+ ],
+ "norm_dir": "data/test_set_lum",
+ "norm_method": "bt601"
+}

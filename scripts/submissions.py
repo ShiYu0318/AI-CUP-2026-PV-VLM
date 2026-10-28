@@ -449,6 +449,21 @@ def void(rid, reason):
         sys.exit(f"找不到 {rid}")
 
 
+def unvoid(rid, reason):
+    """撤銷作廢（例如當初的作廢理由只是推測，決定實際上傳驗證）：清掉「作廢」，備註保留原因與撤銷理由。"""
+    with _Lock():
+        rows = _rows()
+        for r in rows:
+            if r["id"] == rid:
+                if r["public_lb"] != "作廢":
+                    sys.exit(f"{rid} 不是作廢狀態")
+                r["public_lb"] = ""
+                r["note"] = f"↩︎ 撤銷作廢：{reason}；" + r["note"].replace("⛔ 作廢：", "（原作廢理由）", 1)
+                _save(rows)
+                return r
+        sys.exit(f"找不到 {rid}")
+
+
 def _spearman(a, b):
     def rank(x):
         o = sorted(range(len(x)), key=lambda i: x[i])
@@ -515,6 +530,9 @@ def main():
     v = sp.add_parser("void", help="標記為作廢（不要上傳）")
     v.add_argument("id")
     v.add_argument("reason")
+    u = sp.add_parser("unvoid", help="撤銷作廢（要上傳驗證）")
+    u.add_argument("id")
+    u.add_argument("reason")
     sp.add_parser("show")
     sp.add_parser("render", help="重新產生 docs/SUBMISSIONS.md")
     args = ap.parse_args()
@@ -527,6 +545,9 @@ def main():
     elif args.cmd == "void":
         r = void(args.id, args.reason)
         print(f"{r['id']} 已標記作廢：{args.reason}")
+    elif args.cmd == "unvoid":
+        r = unvoid(args.id, args.reason)
+        print(f"{r['id']} 已撤銷作廢：{args.reason}")
     elif args.cmd == "render":
         render()
         print(f"已產生 {DOC}")
