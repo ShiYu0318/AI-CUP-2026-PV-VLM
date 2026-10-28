@@ -62,7 +62,7 @@ YOLO 權重放在 `cache/weights/`（不在 repo），配方記有每個權重 s
 每個權重的 sha256 與來源記在 `models.tsv`；訓練參數（Ultralytics 的 args.yaml，含起點權重、資料、epoch、seed）在 `train_args/`。
 ⚠️ MPS 上的訓練不是逐位元可重現，**最終提交用到的權重檔本身必須保存**，不能只靠重新訓練。
 
-另外每份提交的 commit 打了 git tag：`submission/S001` 之類。
+每份提交產生時的 commit 記在 `docs/submissions.csv` 的 `git_commit` 欄（工作區是否乾淨記在 `git_dirty`）；`git checkout <該 commit>` 即可。
 
 ⚠️ 作者改名（2026-09-29）改寫過一次全部 commit 雜湊。`docs/RESULTS.md` 若引用了
 舊雜湊，到 `commit_map.tsv` 查對應的新雜湊（內容不變，tree 雜湊相同）。
