@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>資料集瀏覽</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#6b7280;--line:#e3e6eb;--panel:#43a047;--crack:#e53935;--hot:#fb8c00;--acc:#1e66f5}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14161b;--card:#1d2027;--ink:#e6e8ec;--mute:#9aa1ad;--line:#2c3039;--acc:#7aa2f7}}
+:root[data-theme="dark"]{--bg:#14161b;--card:#1d2027;--ink:#e6e8ec;--mute:#9aa1ad;--line:#2c3039;--acc:#7aa2f7}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,"PingFang TC","Noto Sans TC",sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:10px 16px}
+h1{font-size:16px;margin:0 12px 0 0;display:inline-block}
+.tabs button,.bar button{border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:5px 12px;border-radius:6px;cursor:pointer;margin-right:4px}
+.tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.bar{margin-top:8px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;color:var(--mute)}
+.bar select,.bar input{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+.legend span{display:inline-block;margin-right:10px}
+.legend i{display:inline-block;width:12px;height:12px;border:2px solid;margin-right:4px;vertical-align:-2px}
+main{padding:14px 16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(560px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
+.card h3{margin:0 0 6px;font-size:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tag{font-size:12px;padding:1px 7px;border-radius:10px;background:var(--bg);border:1px solid var(--line);color:var(--mute)}
+.tag.hot{color:var(--hot);border-color:var(--hot)} .tag.crack{color:var(--crack);border-color:var(--crack)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.pair figure{margin:0} .pair figcaption{font-size:12px;color:var(--mute)}
+svg.img{width:100%;height:auto;display:block;background:#000;border-radius:6px;cursor:zoom-in}
+polygon{fill:none;vector-effect:non-scaling-stroke}
+polygon.l0{stroke:var(--panel);stroke-width:1;opacity:.75} polygon.l1{stroke:var(--crack);stroke-width:2.5} polygon.l2{stroke:var(--hot);stroke-width:2.5}
+.hide-panels polygon.l0{display:none}
+ul.anoms{margin:6px 0 0;padding:0;list-style:none;font-size:13px}
+ul.anoms li{padding:2px 0;border-top:1px dashed var(--line)}
+.pager{display:flex;gap:8px;align-items:center;margin:14px 0}
+.wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:8px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:4px;font-size:11px;color:var(--mute)}
+.tile img{width:100%;height:120px;object-fit:contain;background:#000;border-radius:5px;display:block}
+.tile.hot{border-color:var(--hot)} .tile.crack{border-color:var(--crack)}
+h2{font-size:15px;margin:18px 0 8px}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.85);display:none;align-items:center;justify-content:center;z-index:9;padding:16px}
+#modal svg{max-width:96vw;max-height:90vh;width:auto;height:auto}
+#tip{position:fixed;z-index:10;pointer-events:none;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;max-width:360px;display:none}
+@media (max-width:640px){.grid{grid-template-columns:1fr}.pair{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>資料集瀏覽</h1>
+  <span class="tabs"><button data-t="train" class="on">訓練集</button><button data-t="crops">小圖牆</button><button data-t="test">測試集＋預測</button></span>
+  <span class="legend" style="margin-left:12px;color:var(--mute)"><span><i style="border-color:var(--panel)"></i>solar_panel</span><span><i style="border-color:var(--crack)"></i>crack</span><span><i style="border-color:var(--hot)"></i>hotspot</span></span>
+  <div class="bar" id="bar"></div>
+</header>
+<main id="main"></main>
+<div id="modal"></div>
+<div id="tip"></div>
+<script src="data.js"></script>
+<script>
+const D = window.DATA, L = ["solar_panel", "crack", "hotspot"], PER = 24;
+const st = {tab: "train", page: 0, g: "", an: "any", cat: "", panels: true, fc: "", sets: {train_hotspot: 1, train_crack: 1, normal: 1, test: 1}};
+const GROUPS = [...new Set(D.train.map(t => t.g))].sort();
+const CATS = [...new Set(D.reasons.map(r => r[1]))].filter(c => c !== "?").sort();
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const reason = i => i < 0 ? null : D.reasons[i];
+const count = (it, lab) => ["EO", "IR"].reduce((n, m) => n + (it[m] ? it[m].s.filter(s => s[0] === lab).length : 0), 0);
+const cats = it => new Set(["EO", "IR"].flatMap(m => it[m] ? it[m].s.filter(s => s[0]).map(s => reason(s[2])?.[1]) : []).filter(Boolean));
+
+function svg(v, big) {
+  const polys = v.s.map(s => {
+    const r = reason(s[2]);
+    const t = L[s[0]] + (r ? `｜${r[1]}｜${r[0]}` : "");
+    return `<polygon class="l${s[0]}" points="${s[1].map(p => p.join(",")).join(" ")}" data-t="${esc(t)}"></polygon>`;
+  }).join("");
+  return `<svg class="img" viewBox="0 0 ${v.w} ${v.h}" data-src="${esc(v.src)}"${big ? "" : ' data-lazy="1"'}>` +
+         `<image width="${v.w}" height="${v.h}"${big ? ` href="${esc(v.src)}"` : ""}></image>${polys}</svg>`;
+}
+function card(it, kind) {
+  const nh = count(it, 2), nc = count(it, 1);
+  const tags = kind === "train" ? `<span class="tag">${esc(it.g)}</span>` : `<span class="tag">${it.fc ? "假色 IR" : "灰階 IR"}</span>`;
+  const anoms = ["EO", "IR"].flatMap(m => it[m] ? it[m].s.filter(s => s[0]).map(s => {
+    const r = reason(s[2]);
+    return `<li><span class="tag ${s[0] === 2 ? "hot" : "crack"}">${m}・${L[s[0]]}</span> ${r ? `<span class="tag">${esc(r[1])}</span> ${esc(r[0])}` : ""}</li>`;
+  }) : []).join("");
+  return `<div class="card"><h3>${esc(it.id)} ${tags}${nh ? `<span class="tag hot">熱點 ${nh}</span>` : ""}${nc ? `<span class="tag crack">裂痕 ${nc}</span>` : ""}</h3>
+    <div class="pair">${["EO", "IR"].map(m => it[m] ? `<figure>${svg(it[m])}<figcaption>${m}｜${it[m].w}×${it[m].h}｜panel ${it[m].s.filter(s => !s[0]).length}</figcaption></figure>` : "<figure></figure>").join("")}</div>
+    ${anoms ? `<ul class="anoms">${anoms}</ul>` : ""}</div>`;
+}
+function filtered() {
+  const src = st.tab === "train" ? D.train : D.test;
+  return src.filter(it => {
+    if (st.tab === "train" && st.g && it.g !== st.g) return false;
+    if (st.tab === "test" && st.fc && (st.fc === "fc") !== it.fc) return false;
+    const nh = count(it, 2), nc = count(it, 1);
+    if (st.an === "hot" && !nh) return false;
+    if (st.an === "crack" && !nc) return false;
+    if (st.an === "anom" && !(nh || nc)) return false;
+    if (st.an === "none" && (nh || nc)) return false;
+    if (st.cat && !cats(it).has(st.cat)) return false;
+    return true;
+  });
+}
+function opt(id, label, items, val) {
+  return `<label>${label} <select id="${id}">${items.map(([v, t]) => `<option value="${esc(v)}"${v === val ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+}
+function bar() {
+  const b = document.getElementById("bar");
+  const catSel = opt("f-cat", "成因群", [["", "全部"], ...CATS.map(c => [c, c])], st.cat);
+  if (st.tab === "crops") {
+    const S = [["train_hotspot", "訓練集熱點"], ["train_crack", "訓練集裂痕"], ["normal", "訓練集正常 IR 模組（對照）"], ["test", `測試集預測熱點（${D.sub}）`]];
+    b.innerHTML = S.map(([k, t]) => `<label><input type="checkbox" data-set="${k}"${st.sets[k] ? " checked" : ""}> ${t}</label>`).join("") +
+      opt("f-g", "分組", [["", "全部"], ...GROUPS.map(g => [g, g]), ["假色", "測試：假色"], ["灰階", "測試：灰階"]], st.g) + catSel;
+  } else {
+    b.innerHTML = (st.tab === "train" ? opt("f-g", "官方分組", [["", "全部"], ...GROUPS.map(g => [g, g])], st.g)
+                                      : opt("f-fc", "IR 影像", [["", "全部"], ["fc", "假色"], ["gray", "灰階"]], st.fc)) +
+      opt("f-an", "異常", [["any", "全部"], ["hot", "有熱點"], ["crack", "有裂痕"], ["anom", "有任一異常"], ["none", "沒有異常"]], st.an) + catSel +
+      `<label><input type="checkbox" id="f-p"${st.panels ? " checked" : ""}> 顯示 solar_panel 框</label>`;
+  }
+  b.querySelectorAll("select,input").forEach(e => e.onchange = () => {
+    if (e.dataset.set) st.sets[e.dataset.set] = e.checked ? 1 : 0;
+    else if (e.id === "f-p") st.panels = e.checked;
+    else st[e.id.slice(2)] = e.value;
+    st.page = 0; render();
+  });
+}
+function lazy() {
+  const io = new IntersectionObserver(es => es.forEach(e => {
+    if (!e.isIntersecting) return;
+    const s = e.target; s.querySelector("image").setAttribute("href", s.dataset.src); io.unobserve(s);
+  }), {rootMargin: "300px"});
+  document.querySelectorAll("svg[data-lazy]").forEach(s => io.observe(s));
+}
+function render() {
+  bar();
+  const m = document.getElementById("main");
+  m.className = st.panels ? "" : "hide-panels";
+  if (st.tab === "crops") {
+    const sel = D.crops.filter(c => {
+      const key = c.set === "train" ? "train_" + c.lab : c.set;
+      if (!st.sets[key]) return false;
+      if (st.g && c.g !== st.g) return false;
+      if (st.cat && (reason(c.r)?.[1] !== st.cat)) return false;
+      return true;
+    });
+    const sections = [["train_hotspot", "訓練集熱點（標註）"], ["train_crack", "訓練集裂痕（標註）"], ["normal", "訓練集正常 IR 模組（隨機，對照組）"], ["test", `測試集預測熱點（${D.sub}）`]];
+    m.innerHTML = sections.map(([k, t]) => {
+      const cs = sel.filter(c => (c.set === "train" ? "train_" + c.lab : c.set) === k);
+      if (!cs.length) return "";
+      return `<h2>${t}：${cs.length} 張</h2><div class="wall">${cs.map(c => {
+        const r = reason(c.r);
+        return `<div class="tile ${c.lab === "hotspot" ? "hot" : c.lab === "crack" ? "crack" : ""}" title="${esc(r ? r[0] : "")}"><img loading="lazy" src="${esc(c.f)}"><div>${esc(c.id)}｜${esc(c.g)}${r ? "｜" + esc(r[1]) : ""}</div></div>`;
+      }).join("")}</div>`;
+    }).join("") || "<p>沒有符合條件的小圖。</p>";
+    return;
+  }
+  const items = filtered(), pages = Math.max(1, Math.ceil(items.length / PER));
+  st.page = Math.min(st.page, pages - 1);
+  const pager = `<div class="pager"><button id="pv">← 上一頁</button><span>第 ${st.page + 1} / ${pages} 頁｜共 ${items.length} 對</span><button id="nx">下一頁 →</button></div>`;
+  m.innerHTML = pager + `<div class="grid">${items.slice(st.page * PER, (st.page + 1) * PER).map(it => card(it, st.tab)).join("")}</div>` + pager;
+  m.querySelectorAll("#pv").forEach(b => b.onclick = () => { if (st.page > 0) { st.page--; render(); scrollTo(0, 0); } });
+  m.querySelectorAll("#nx").forEach(b => b.onclick = () => { if (st.page < pages - 1) { st.page++; render(); scrollTo(0, 0); } });
+  lazy();
+}
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
+  st.tab = b.dataset.t; st.page = 0; st.g = ""; st.cat = ""; st.an = "any"; history.replaceState(null, "", "#" + st.tab); render();
+});
+const modal = document.getElementById("modal"), tip = document.getElementById("tip");
+document.addEventListener("click", e => {
+  const s = e.target.closest("svg.img");
+  if (s && !modal.contains(s)) {
+    const c = s.cloneNode(true); c.removeAttribute("data-lazy"); c.querySelector("image").setAttribute("href", s.dataset.src);
+    modal.innerHTML = ""; modal.className = st.panels ? "" : "hide-panels"; modal.appendChild(c); modal.style.display = "flex";
+  } else if (modal.contains(e.target) && e.target.tagName !== "polygon") modal.style.display = "none";
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape") modal.style.display = "none"; });
+document.addEventListener("mousemove", e => {
+  const p = e.target.closest("polygon");
+  if (!p) { tip.style.display = "none"; return; }
+  tip.textContent = p.dataset.t; tip.style.display = "block";
+  tip.style.left = Math.min(e.clientX + 12, innerWidth - 380) + "px"; tip.style.top = (e.clientY + 12) + "px";
+});
+const h0 = location.hash.slice(1);
+if (["train", "crops", "test"].includes(h0)) document.querySelector(`.tabs button[data-t="${h0}"]`).click(); else render();
+</script>
+</body>
+</html>

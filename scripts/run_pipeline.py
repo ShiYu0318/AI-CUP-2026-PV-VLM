@@ -17,6 +17,9 @@
     ⚠️ Public 的成因類別有的只在灰階影像上有配對（S030、S031 各自只送一邊，文字分都是 0），換熱點時兩邊都要顧到
 - `hotspot_cap`（可選）：`{"k": 3, "only": "false_color"}`——每張影像只留前 k 個熱點，其餘退回 solar_panel；
   排序依 yolo 來源中重疊框（IoU > .5）的最高信心，沒有 yolo 框的熱點排最後
+- `hotspot_snap`（可選）：`{"min_cover": 0.5}`——每個熱點換成它覆蓋到的 panel 模型模組框（模組有 ≥ min_cover 落在熱點框內）；
+  覆蓋到多片時（syn2 有 40% 的框大於模組 1.4 倍、一次框兩片）挑局部亮點最強（p99 − 平均，正規化後 IR）的那片。
+  訓練集的熱點框都是單片模組（面積 ÷ panel 中位 95 分位 1.38），以「p99 − 平均」挑熱點模組的命中率 94.6%
 - 理由句：依跨模態規則逐一指定
 YOLO 預測依權重雜湊快取在 `cache/pipeline/<雜湊>[_imgsz]/`；DINOv2 步驟快取在 `cache/pipeline/dino_<雜湊>.json`。
 
@@ -94,6 +97,53 @@ def dino_hotspots(src, device, norm_dir):
         subprocess.run(cmd, check=True, env=env)
     d = json.load(open(out))
     return {k: [o for o in v if o["label"] == "hotspot"] for k, v in d.items()}
+
+
+def snap_hotspots(sub, panels, keys, path_of, min_cover=0.5):
+    """熱點框 → panel 模型的單片模組框（就地修改），並重建該影像的 solar_panel（去掉與熱點重疊的模組）。
+
+    成因句沿用原本的熱點（只改框、不改句子）：H2／H3 依模組數判定，重建 panel 會讓模組數跨過門檻而改句；
+    裂痕的句子只看同編號 IR 有沒有熱點，對齊不改變這件事。
+    """
+    import numpy as np
+
+    from pvvlm.geometry import iou
+    from pvvlm.official_score import to_polygon
+
+    for k in keys:
+        if "/IR/" not in k:
+            continue
+        hs = [o for o in sub[k] if o["label"] == "hotspot"]
+        mods = [o["points"] for o in panels[k] if o["label"] in ("solar_panel", "hotspot")]
+        if not hs or not mods:
+            continue
+        gray = cv2.imread(path_of[k], cv2.IMREAD_GRAYSCALE)
+        mp = [to_polygon(m) for m in mods]
+        contrast = {}
+
+        def local(j):
+            if j not in contrast:
+                mk = np.zeros(gray.shape, np.uint8)
+                cv2.fillPoly(mk, [np.round(np.asarray(mods[j])).astype(np.int32)], 1)
+                v = gray[mk > 0].astype(np.float32)
+                contrast[j] = float(np.percentile(v, 99) - v.mean()) if v.size else 0.0
+            return contrast[j]
+
+        chosen = []
+        for h in hs:
+            hp = to_polygon(h["points"])
+            cand = [j for j, m in enumerate(mp) if hp is not None and m is not None and m.area > 0
+                    and hp.intersection(m).area / m.area >= min_cover]
+            if not cand:
+                chosen.append((h["points"], h.get("reason")))
+                continue
+            j = max(cand, key=local)
+            if not any(iou(mods[j], c) > .5 for c, _ in chosen):
+                chosen.append((mods[j], h.get("reason")))
+        out = [o for o in sub[k] if o["label"] not in ("hotspot", "solar_panel")]
+        out += [{"label": "solar_panel", "points": m} for m in mods if not any(iou(m, c) > .5 for c, _ in chosen)]
+        out += [{"label": "hotspot", "points": c, "reason": r} for c, r in chosen]
+        sub[k] = out
 
 
 def main():
@@ -181,6 +231,8 @@ def main():
                 want = src["only"] == "false_color"
                 sources[i] = {k: (v if (os.path.basename(k) in converted) == want else []) for k, v in sources[i].items()}
         sub = compose(panels, cracks, sources, pair_of)
+        if rc.get("hotspot_snap"):
+            snap_hotspots(sub, panels, keys, path_of, rc["hotspot_snap"].get("min_cover", 0.5))
         if rc.get("hotspot_cap"):
             from pvvlm.geometry import iou
             from pvvlm.postprocess import assign_reasons
