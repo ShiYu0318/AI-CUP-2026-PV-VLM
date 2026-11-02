@@ -22,6 +22,8 @@
   訓練集的熱點框都是單片模組（面積 ÷ panel 中位 95 分位 1.38），以「p99 − 平均」挑熱點模組的命中率 94.6%
 - `norm_dir`、`norm_method`（可選）：測試 IR 的轉灰階版本，例如 `data/test_set_lum`＋`bt601`（官方 baseline 的亮度公式）；
   預設 `data/test_set_norm`＋`lut`（色盤反查）。非預設版本的預測快取檔名會加上資料夾名稱
+- `panel.shape`、`crack.shape`（可選）：遮罩轉四邊形的方式，`quad`（DP 頂點，預設）或 `linefit`
+  （四邊各擬合直線取交點，補回被圓角切掉的角；§15.65）；非預設值的快取資料夾加上 `_linefit`
 - `"mode": "module_first"`（可選）：照競賽規則的順序「定位 → 分類 → 根因」——
     1. 定位：panel 模型在每張影像上框到的**所有**物件都當成模組（不管它判成哪一類），類別無關去重
     2. 分類：每片模組只判一次——EO 被裂痕框覆蓋 ≥ 一半 → crack（框蓋到多片取覆蓋比例最高的）；
@@ -78,19 +80,21 @@ def norm_suffix(norm_dir):
     return "" if name == "test_set_norm" else f"_{name}"
 
 
-def yolo_preds(weights, imgsz, device, images, sfx=""):
-    """第一輪（imgsz）＋依模組大小自動放大的第二輪；依權重雜湊（＋影像資料夾後綴）快取。回傳 (first, pred)。"""
+def yolo_preds(weights, imgsz, device, images, sfx="", shape="quad"):
+    """第一輪（imgsz）＋依模組大小自動放大的第二輪；依權重雜湊（＋影像資料夾後綴、遮罩轉四邊形的方式）快取。
+    回傳 (first, pred)。shape：`quad`（DP 頂點，預設）或 `linefit`（四邊各擬合直線取交點，§15.65）。"""
     tag = sha12(weights)
-    work = os.path.join("cache", "pipeline", (tag if imgsz == 768 else f"{tag}_{imgsz}") + sfx)
+    work = os.path.join("cache", "pipeline", (tag if imgsz == 768 else f"{tag}_{imgsz}") + sfx
+                        + ("" if shape == "quad" else f"_{shape}"))
     os.makedirs(work, exist_ok=True)
     p768, pad = os.path.join(work, "pred768.json"), os.path.join(work, "pred_ad.json")
     if not os.path.exists(p768):
         sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", weights, "--images", images, "--out", p768,
-            "--device", device, "--imgsz", str(imgsz)])
+            "--device", device, "--imgsz", str(imgsz), "--shape", shape])
     if not os.path.exists(pad):
         k = imgsz / 768
         sh([YOLO_PY, "scripts/yolo_predict.py", "--weights", weights, "--images", images,
-            "--adaptive", p768, "--out", pad, "--device", device, "--imgsz", str(imgsz),
+            "--adaptive", p768, "--out", pad, "--device", device, "--imgsz", str(imgsz), "--shape", shape,
             "--target-eo", f"{127.0 * k:.1f}", "--target-ir", f"{184.0 * k:.1f}"])
     return json.load(open(p768)), json.load(open(pad))
 
@@ -153,8 +157,8 @@ def main():
     modality_of = lambda k: "EO" if "/EO/" in k else "IR"  # noqa: E731
     gray_of = lambda k: cv2.imread(path_of[k], cv2.IMREAD_GRAYSCALE)  # noqa: E731
 
-    def run_build(weights, imgsz, params):
-        first, pred = yolo_preds(weights, imgsz, a.device, images, norm_suffix(a.norm_dir))
+    def run_build(weights, imgsz, params, shape="quad"):
+        first, pred = yolo_preds(weights, imgsz, a.device, images, norm_suffix(a.norm_dir), shape)
         missing = [k for k in keys if path_of[k] not in pred]
         if missing:
             sys.exit(f"YOLO 預測缺 {len(missing)} 張影像（例如 {missing[0]}）")
@@ -172,8 +176,10 @@ def main():
             if w and part.get("sha256") and sha12(w) != part["sha256"]:
                 sys.exit(f"{w} 的 sha256 {sha12(w)} 與配方記錄的 {part['sha256']} 不符")
         pick = lambda p: {k: p.get(k, v) for k, v in DEFAULTS.items()}  # noqa: E731
-        panels, _ = run_build(rc["panel"]["weights"], rc["panel"].get("imgsz", 768), pick(rc["panel"]))
-        cracks, _ = run_build(rc["crack"]["weights"], rc["crack"].get("imgsz", 768), pick(rc["crack"]))
+        panels, _ = run_build(rc["panel"]["weights"], rc["panel"].get("imgsz", 768), pick(rc["panel"]),
+                              rc["panel"].get("shape", "quad"))
+        cracks, _ = run_build(rc["crack"]["weights"], rc["crack"].get("imgsz", 768), pick(rc["crack"]),
+                              rc["crack"].get("shape", "quad"))
         sources, scored = [], []
         for src in rc["hotspot"]:
             if src["type"] == "dino":

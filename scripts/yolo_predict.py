@@ -29,6 +29,56 @@ def to_quad(poly):
     return cv2.boxPoints(cv2.minAreaRect(hull))
 
 
+def cross2(a, b):
+    """二維外積（NumPy 2 的 np.cross 不收 2 維向量）。"""
+    return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
+
+
+def to_quad_linefit(poly, trim=0.15):
+    """DP 四邊形只用來把凸包上的點分到四條邊；每條邊去掉靠角的 trim 比例後擬合直線，角點＝相鄰直線交點。
+
+    遮罩的角是圓的，DP 頂點落在圓角內側、把角切掉；直線交點把真正的角補回來（RESULTS.md §15.65）。
+    交點離 DP 頂點超過該邊長的 25% 就退回 DP 頂點。
+    """
+    quad = to_quad(poly)
+    if quad is None:
+        return None
+    quad = np.asarray(quad, np.float64)
+    pts = cv2.convexHull(np.asarray(poly, np.float32)).reshape(-1, 2).astype(np.float64)
+    # 把凸包加密，讓每條邊都有足夠的點
+    dense = []
+    for a, b in zip(pts, np.roll(pts, -1, 0)):
+        n = max(2, int(np.ceil(np.linalg.norm(b - a))))
+        dense.append(a + (b - a) * np.linspace(0, 1, n, endpoint=False)[:, None])
+    dense = np.concatenate(dense)
+    lines = []
+    for i in range(4):
+        a, b = quad[i], quad[(i + 1) % 4]
+        d = b - a
+        L = np.linalg.norm(d)
+        if L < 1e-6:
+            return quad
+        t = (dense - a) @ d / L ** 2
+        dist = np.abs(cross2(d, dense - a)) / L
+        m = (t > trim) & (t < 1 - trim) & (dist < 0.1 * L + 2)
+        if m.sum() < 2:
+            return quad
+        vx, vy, x0, y0 = cv2.fitLine(dense[m].astype(np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+        lines.append((np.array([x0, y0]), np.array([vx, vy])))
+    out = []
+    for i in range(4):
+        (p1, d1), (p2, d2) = lines[i - 1], lines[i]  # 頂點 i 是邊 i−1 與邊 i 的交點
+        den = cross2(d1, d2)
+        if abs(den) < 1e-6:
+            return quad
+        x = p1 + d1 * cross2(p2 - p1, d2) / den
+        side = min(np.linalg.norm(quad[i] - quad[i - 1]), np.linalg.norm(quad[(i + 1) % 4] - quad[i]))
+        if np.linalg.norm(x - quad[i]) > 0.25 * side:
+            return quad
+        out.append(x)
+    return np.asarray(out)
+
+
 def to_poly(poly, eps=0.004, max_pts=100):
     """凸包＋輕度簡化的多邊形（官方允許 3～100 點）。"""
     poly = np.asarray(poly, np.float32)
@@ -43,6 +93,9 @@ def to_poly(poly, eps=0.004, max_pts=100):
     return ap if len(ap) >= 3 else None
 
 
+SHAPES = {"quad": to_quad, "linefit": to_quad_linefit, "poly": to_poly}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--weights", required=True)
@@ -50,7 +103,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--imgsz", type=int, default=768)
     ap.add_argument("--conf", type=float, default=0.05)
-    ap.add_argument("--shape", choices=["quad", "poly"], default="quad")
+    ap.add_argument("--shape", choices=["quad", "linefit", "poly"], default="quad")
     ap.add_argument("--adaptive", default=None,
                     help="第一輪的預測檔：依每張影像的模組大小決定放大倍率（RESULTS.md §15.28）")
     ap.add_argument("--target-eo", type=float, default=127.0, help="訓練集 EO 模組中位邊長（768 輸入上）")
@@ -90,7 +143,7 @@ def main():
             dets = []
             if r.masks is not None:
                 for poly, c, k in zip(r.masks.xy, r.boxes.conf.tolist(), r.boxes.cls.tolist()):
-                    q = to_quad(poly) if a.shape == "quad" else to_poly(poly)
+                    q = SHAPES[a.shape](poly)
                     if q is not None:
                         dets.append({"q": np.round(q, 2).tolist(), "c": round(float(c), 4), "k": int(k)})
             out[os.path.abspath(f)] = dets
@@ -107,7 +160,7 @@ def main():
             dets = []
             if r.masks is not None:
                 for poly, c, k in zip(r.masks.xy, r.boxes.conf.tolist(), r.boxes.cls.tolist()):
-                    q = to_quad(poly) if a.shape == "quad" else to_poly(poly)
+                    q = SHAPES[a.shape](poly)
                     if q is not None:
                         dets.append({"q": np.round(q, 2).tolist(), "c": round(float(c), 4), "k": int(k)})
             out[os.path.abspath(f)] = dets
