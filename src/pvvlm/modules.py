@@ -110,6 +110,34 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
     return sub, st
 
 
+def reshape_labels(sub, alt_panels, labels, min_iou=0.5):
+    """指定類別的模組換成另一份 panel 預測裡 IoU 最高的框（就地修改，類別與成因不變）；回傳換掉的數量。
+
+    用途：模組集合用 linefit 四邊形，但裂痕模組保留 DP 四邊形——同一批裂痕模組只差形狀，
+    linefit 讓 Public 裂痕 .844 → .830（S075 vs S073，§15.66）。找不到 IoU ≥ min_iou 的框就不動。
+    """
+    n = 0
+    for k, objs in sub.items():
+        alt = [(o["points"], to_polygon(o["points"])) for o in alt_panels.get(k, [])]
+        for o in objs:
+            if o["label"] not in labels:
+                continue
+            p = to_polygon(o["points"])
+            if p is None:
+                continue
+            best, best_iou = None, min_iou
+            for pts, q in alt:
+                if q is None or not p.intersects(q):
+                    continue
+                v = p.intersection(q).area / p.union(q).area
+                if v >= best_iou:
+                    best, best_iou = pts, v
+            if best is not None:
+                o["points"] = best
+                n += 1
+    return n
+
+
 def snap_hotspots(sub, panels, keys, gray_of, min_cover=0.5):
     """（S060、S066）熱點框 → panel 模型的單片模組框（就地修改），並重建該影像的 solar_panel。
 

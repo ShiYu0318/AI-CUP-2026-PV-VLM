@@ -1,6 +1,6 @@
 import numpy as np
 
-from pvvlm.modules import contrast_scores, module_first
+from pvvlm.modules import contrast_scores, module_first, reshape_labels
 
 SQ = lambda x0, y0, s=40: [[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]]  # noqa: E731
 MODS = [SQ(0, 0), SQ(50, 0), SQ(100, 0), SQ(150, 0)]
@@ -58,3 +58,18 @@ def test_classifier_combine_modes():
     assert labels(rep, IR) == ["solar_panel", "solar_panel", "hotspot", "solar_panel"]
     assert labels(both, IR) == ["solar_panel"] * 4
     assert labels(either, IR) == ["hotspot", "solar_panel", "hotspot", "solar_panel"]
+
+
+def test_reshape_labels_swaps_only_the_named_class():
+    sub = {EO: [{"label": "crack", "points": SQ(0, 0), "reason": "r"}, {"label": "solar_panel", "points": SQ(50, 0)}]}
+    alt = {EO: [{"label": "solar_panel", "points": SQ(2, 2, 37)}, {"label": "solar_panel", "points": SQ(52, 2, 37)},
+                {"label": "solar_panel", "points": SQ(300, 300)}]}
+    assert reshape_labels(sub, alt, ("crack",)) == 1
+    assert sub[EO][0]["points"] == SQ(2, 2, 37) and sub[EO][0]["reason"] == "r"  # 換框、不改類別與成因
+    assert sub[EO][1]["points"] == SQ(50, 0)  # 其他類別不動
+
+
+def test_reshape_labels_keeps_the_box_without_a_match():
+    sub = {EO: [{"label": "crack", "points": SQ(0, 0)}]}
+    assert reshape_labels(sub, {EO: [{"label": "solar_panel", "points": SQ(200, 200)}]}, ("crack",)) == 0
+    assert sub[EO][0]["points"] == SQ(0, 0)

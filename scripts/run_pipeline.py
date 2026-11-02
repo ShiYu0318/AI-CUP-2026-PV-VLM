@@ -24,6 +24,8 @@
   預設 `data/test_set_norm`＋`lut`（色盤反查）。非預設版本的預測快取檔名會加上資料夾名稱
 - `panel.shape`、`crack.shape`（可選）：遮罩轉四邊形的方式，`quad`（DP 頂點，預設）或 `linefit`
   （四邊各擬合直線取交點，補回被圓角切掉的角；§15.65）；非預設值的快取資料夾加上 `_linefit`
+- `panel.crack_shape`（可選，module_first）：裂痕模組改用這種四邊形（取該 panel 模型另一種形狀預測中 IoU 最高的框）；
+  linefit 模組集合＋`"crack_shape": "quad"` ＝ 裂痕框與 DP 版逐一相同（§15.66）
 - `"mode": "module_first"`（可選）：照競賽規則的順序「定位 → 分類 → 根因」——
     1. 定位：panel 模型在每張影像上框到的**所有**物件都當成模組（不管它判成哪一類），類別無關去重
     2. 分類：每片模組只判一次——EO 被裂痕框覆蓋 ≥ 一半 → crack（框蓋到多片取覆蓋比例最高的）；
@@ -217,6 +219,12 @@ def main():
             sub, st = module_first(panels, cracks, sources, keys, gray_of, classifier=rc.get("hotspot_classifier"),
                                    converted=converted)
             print(f"先框模組、再分類：{st}")
+            if rc["panel"].get("crack_shape"):
+                from pvvlm.modules import reshape_labels
+
+                alt, _ = run_build(rc["panel"]["weights"], rc["panel"].get("imgsz", 768), pick(rc["panel"]),
+                                   rc["panel"]["crack_shape"])
+                print(f"裂痕模組改用 {rc['panel']['crack_shape']} 四邊形：{reshape_labels(sub, alt, ('crack',))} 個")
         else:
             sub = compose(panels, cracks, sources, pair_of)
         if rc.get("hotspot_snap"):
