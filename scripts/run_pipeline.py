@@ -217,7 +217,8 @@ def main():
             from pvvlm.modules import module_first
 
             sub, st = module_first(panels, cracks, sources, keys, gray_of, classifier=rc.get("hotspot_classifier"),
-                                   converted=converted)
+                                   converted=converted,
+                                   rgb_of=lambda k: cv2.imread(os.path.join(a.test_dir, k.split("test/", 1)[1])))
             print(f"先框模組、再分類：{st}")
             if rc["panel"].get("crack_shape"):
                 from pvvlm.modules import reshape_labels

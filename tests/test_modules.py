@@ -73,3 +73,25 @@ def test_reshape_labels_keeps_the_box_without_a_match():
     sub = {EO: [{"label": "crack", "points": SQ(0, 0)}]}
     assert reshape_labels(sub, {EO: [{"label": "solar_panel", "points": SQ(200, 200)}]}, ("crack",)) == 0
     assert sub[EO][0]["points"] == SQ(0, 0)
+
+
+def test_dots_classifier_uses_the_rgb_image():
+    import cv2
+
+    rgb = np.full((60, 200, 3), 120, np.uint8)
+    cv2.circle(rgb, (MODS[1][0][0] + 20, 20), 2, (255, 255, 255), -1)  # 第 1 片模組中間一個小白點
+    panels = {IR: [{"label": "solar_panel", "points": m} for m in MODS], EO: []}
+    det = [{IR: [{"label": "hotspot", "points": MODS[3]}]}]  # 偵測器說第 3 片
+    either = module_first(panels, {}, det, [IR], lambda k: gray_with_hot(0), rgb_of=lambda k: rgb,
+                          classifier={"type": "dots", "thr": 60, "combine": "or"})[0]
+    both = module_first(panels, {}, det, [IR], lambda k: gray_with_hot(0), rgb_of=lambda k: rgb,
+                        classifier={"type": "dots", "thr": 60, "combine": "and"})[0]
+    assert labels(either, IR) == ["solar_panel", "hotspot", "solar_panel", "hotspot"]
+    assert labels(both, IR) == ["solar_panel"] * 4
+
+
+def test_classifier_list_applies_in_order():
+    det = [{IR: [{"label": "hotspot", "points": MODS[0]}]}]
+    sub = run(det, classifier=[{"type": "contrast", "thr": 2.0, "combine": "or"},
+                               {"type": "contrast", "thr": 2.0, "combine": "and"}])[0]
+    assert labels(sub, IR) == ["solar_panel", "solar_panel", "hotspot", "solar_panel"]

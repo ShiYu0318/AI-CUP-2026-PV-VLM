@@ -52,12 +52,15 @@ def dedup_modules(objs, dedup=0.5):
     return mods, mp
 
 
-def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.5, classifier=None, converted=()):
+def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.5, classifier=None, converted=(),
+                 rgb_of=None):
     """回傳 (提交, 統計)。
 
     panels：{key: panel 模型 `build()` 的物件}；cracks：{key: 裂痕模型 `build()` 的物件}；
     sources：[{key: [熱點物件]}, ...]；gray_of(key) → 灰階影像；converted：假色 IR 的檔名集合。
-    classifier：`{"type": "contrast", "thr": t, "only": "false_color"?, "combine": "replace"|"and"|"or"}`
+    classifier：`{"type": "contrast"|"dots", "thr": t, "only": "false_color"?, "combine": "replace"|"and"|"or"}`；
+        contrast＝正規化灰階上的 (p99 − 平均) ÷ 同圖中位，dots＝原始影像（rgb_of(key)）上的點狀亮點分數
+        （`hotdot.module_scores`，§15.56、§15.69）；也可給清單，依序套用（每一個都以前一個的結果為偵測結果）
     """
     from .postprocess import assign_reasons
 
@@ -93,11 +96,19 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
                 continue
             j = max(cand, key=(lambda j: cover[j]) if kind == "crack" else local)
             label[j] = kind
-        if ("/IR/" in k and classifier and classifier.get("type") == "contrast"
-                and (classifier.get("only") != "false_color" or os.path.basename(k) in converted)):
-            hot = [v >= classifier["thr"] for v in contrast_scores(gray(), mods)]
+        for clf in (classifier if isinstance(classifier, list) else [classifier] if classifier else []):
+            if ("/IR/" not in k or clf.get("type") not in ("contrast", "dots")
+                    or (clf.get("only") == "false_color" and os.path.basename(k) not in converted)):
+                continue
+            if clf["type"] == "contrast":
+                scores = contrast_scores(gray(), mods)
+            else:
+                from .hotdot import module_scores
+
+                scores = module_scores(rgb_of(k), mods) if mods else []
+            hot = [v >= clf["thr"] for v in scores]
             det = [lab == "hotspot" for lab in label]
-            comb = classifier.get("combine", "replace")
+            comb = clf.get("combine", "replace")
             pick = hot if comb == "replace" else ([a and b for a, b in zip(det, hot)] if comb == "and"
                                                   else [a or b for a, b in zip(det, hot)])
             label = ["hotspot" if x else "solar_panel" for x in pick]
