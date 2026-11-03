@@ -30,6 +30,14 @@ svg.img{width:100%;height:auto;display:block;background:#000;border-radius:6px;c
 polygon{fill:none;vector-effect:non-scaling-stroke}
 polygon.l0{stroke:var(--panel);stroke-width:1;opacity:.75} polygon.l1{stroke:var(--crack);stroke-width:2.5} polygon.l2{stroke:var(--hot);stroke-width:2.5}
 .hide-panels polygon.l0{display:none}
+polygon.gt{stroke-dasharray:6 4;opacity:.9}
+polygon.e1{stroke:#e040fb!important;stroke-width:3.5!important;opacity:1!important}
+polygon.e2{stroke:#ffeb3b!important;stroke-width:3.5!important;stroke-dasharray:7 4;opacity:1!important}
+polygon.e3{stroke:#00e5ff!important;stroke-width:3.5!important;opacity:1!important}
+polygon.loose{stroke-width:2.5!important;opacity:1!important}
+.only-diff polygon.ok{display:none}
+.hide-gt polygon.gt{display:none} .hide-pred polygon.pr{display:none}
+.tag.e1{color:#c026d3;border-color:#e040fb} .tag.e2{color:#a16207;border-color:#facc15} .tag.e3{color:#0891b2;border-color:#00e5ff}
 ul.anoms{margin:6px 0 0;padding:0;list-style:none;font-size:13px}
 ul.anoms li{padding:2px 0;border-top:1px dashed var(--line)}
 .pager{display:flex;gap:8px;align-items:center;margin:14px 0}
@@ -47,8 +55,8 @@ h2{font-size:15px;margin:18px 0 8px}
 <body>
 <header>
   <h1>資料集瀏覽</h1>
-  <span class="tabs"><button data-t="train" class="on">訓練集</button><button data-t="crops">小圖牆</button><button data-t="test">測試集＋預測</button></span>
-  <span class="legend" style="margin-left:12px;color:var(--mute)"><span><i style="border-color:var(--panel)"></i>solar_panel</span><span><i style="border-color:var(--crack)"></i>crack</span><span><i style="border-color:var(--hot)"></i>hotspot</span></span>
+  <span class="tabs"><button data-t="train" class="on">訓練集</button><button data-t="crops">小圖牆</button><button data-t="test">測試集＋預測</button><button data-t="cmp">訓練集對照</button></span>
+  <span class="legend" style="margin-left:12px;color:var(--mute)"><span><i style="border-color:var(--panel)"></i>solar_panel</span><span><i style="border-color:var(--crack)"></i>crack</span><span><i style="border-color:var(--hot)"></i>hotspot</span><span class="cmp-only"><i style="border-color:#ffeb3b;border-style:dashed"></i>漏框（GT 沒配到）</span><span class="cmp-only"><i style="border-color:#e040fb"></i>分類錯</span><span class="cmp-only"><i style="border-color:#00e5ff"></i>多框（預測沒配到）</span><span class="cmp-only" style="color:var(--mute)">｜虛線＝正確答案、實線＝預測</span></span>
   <div class="bar" id="bar"></div>
 </header>
 <main id="main"></main>
@@ -57,7 +65,10 @@ h2{font-size:15px;margin:18px 0 8px}
 <script src="data.js"></script>
 <script>
 const D = window.DATA, L = ["solar_panel", "crack", "hotspot"], PER = 24;
-const st = {tab: "train", page: 0, g: "", an: "any", cat: "", panels: true, fc: "", sets: {train_hotspot: 1, train_crack: 1, normal: 1, test: 1}};
+const st = {tab: "train", page: 0, g: "", an: "any", cat: "", panels: true, fc: "", sets: {train_hotspot: 1, train_crack: 1, normal: 1, test: 1},
+            diff: "anom", sort: "err", held: "", onlyDiff: true, showGt: true, showPred: true, loose: 0.8};
+const C = D.compare || [];
+const ST = ["正確", "分類錯", "漏框", "多框"];
 const GROUPS = [...new Set(D.train.map(t => t.g))].sort();
 const CATS = [...new Set(D.reasons.map(r => r[1]))].filter(c => c !== "?").sort();
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
@@ -85,6 +96,83 @@ function card(it, kind) {
     <div class="pair">${["EO", "IR"].map(m => it[m] ? `<figure>${svg(it[m])}<figcaption>${m}｜${it[m].w}×${it[m].h}｜panel ${it[m].s.filter(s => !s[0]).length}</figcaption></figure>` : "<figure></figure>").join("")}</div>
     ${anoms ? `<ul class="anoms">${anoms}</ul>` : ""}</div>`;
 }
+// ---- 訓練集對照 ----
+function errs(it) {
+  const e = {missH: 0, missC: 0, fpH: 0, fpC: 0, cls: 0, miss: 0, extra: 0, loose: 0, iou: [], n: 0};
+  for (const m of ["EO", "IR"]) {
+    const v = it[m]; if (!v) continue;
+    for (const g of v.g) {
+      if (g[2] === 0) { e.iou.push(g[3]); if (g[3] < st.loose) e.loose++; }
+      if (g[2] === 2) e.miss++;
+      if (g[2] === 1) e.cls++;
+      if (g[2] && g[0] === 2) e.missH++;          // GT 熱點：沒配到或判成別類
+      if (g[2] && g[0] === 1) e.missC++;
+    }
+    for (const p of v.p) {
+      if (p[2] === 3) e.extra++;
+      if (p[2] && p[0] === 2) e.fpH++;            // 預測熱點：沒配到或 GT 不是熱點
+      if (p[2] && p[0] === 1) e.fpC++;
+    }
+  }
+  e.miou = e.iou.length ? e.iou.reduce((a, b) => a + b, 0) / e.iou.length : 0;
+  e.anom = e.missH + e.missC + e.fpH + e.fpC;
+  return e;
+}
+function cmpSvg(v, big) {
+  const cls = (r, kind) => {
+    const err = r[2] ? ` e${r[2]}` : (r[3] < st.loose ? " loose" : " ok");
+    return `l${r[0]} ${kind}${err}`;
+  };
+  const tipG = r => `正確答案 ${L[r[0]]}｜${r[2] === 2 ? "漏框：沒有預測配到" : (r[2] === 1 ? "分類錯：預測成 " : "正確：預測也是 ") +
+                     (r[2] === 2 ? "" : L[v.p[r[4]][0]] + `（IoU ${r[3].toFixed(3)}）`)}`;
+  const tipP = r => `預測 ${L[r[0]]}｜${r[2] === 3 ? "多框：沒有正確答案配到" : (r[2] === 1 ? "分類錯：正確答案是 " : "正確（IoU ") +
+                     (r[2] === 3 ? "" : (r[2] === 1 ? L[v.g[r[4]][0]] + `（IoU ${r[3].toFixed(3)}）` : r[3].toFixed(3) + "）"))}` +
+                     (reason(r[5]) ? "｜" + reason(r[5])[0] : "");
+  const poly = (r, kind, t) => `<polygon class="${cls(r, kind)}" points="${r[1].map(p => p.join(",")).join(" ")}" data-t="${esc(t)}"></polygon>`;
+  const g = v.g.map(r => poly(r, "gt", tipG(r))).join(""), p = v.p.map(r => poly(r, "pr", tipP(r))).join("");
+  return `<svg class="img" viewBox="0 0 ${v.w} ${v.h}" data-src="${esc(v.src)}"${big ? "" : ' data-lazy="1"'}>` +
+         `<image width="${v.w}" height="${v.h}"${big ? ` href="${esc(v.src)}"` : ""}></image>${g}${p}</svg>`;
+}
+function cmpCard(it) {
+  const e = errs(it);
+  const t = (n, txt, c) => n ? `<span class="tag ${c}">${txt} ${n}</span>` : "";
+  const lines = ["EO", "IR"].flatMap(m => {
+    const v = it[m]; if (!v) return [];
+    return [...v.g.filter(r => r[0] && r[2]).map(r => `<li><span class="tag ${r[2] === 2 ? "e2" : "e1"}">${m}・正確答案 ${L[r[0]]}</span> ${r[2] === 2 ? "沒有任何預測框到" : "被預測成 " + L[v.p[r[4]][0]]}</li>`),
+            ...v.p.filter(r => r[0] && r[2]).map(r => `<li><span class="tag ${r[2] === 3 ? "e3" : "e1"}">${m}・預測 ${L[r[0]]}</span> ${r[2] === 3 ? "這裡沒有正確答案的模組" : "正確答案是 " + L[v.g[r[4]][0]]}</li>`)];
+  }).join("");
+  return `<div class="card"><h3>${esc(it.id)} <span class="tag">${esc(it.g)}</span>${it.held ? '<span class="tag">sc0 驗證（異常模型沒看過）</span>' : ""}
+      ${t(e.missH, "漏判熱點", "e2")}${t(e.fpH, "誤判熱點", "e3")}${t(e.missC, "漏判裂痕", "e2")}${t(e.fpC, "誤判裂痕", "e3")}
+      ${t(e.miss, "漏框", "e2")}${t(e.extra, "多框", "e3")}${t(e.loose, `IoU<${st.loose}`, "")}<span class="tag">平均 IoU ${e.miou.toFixed(3)}</span></h3>
+    <div class="pair">${["EO", "IR"].map(m => it[m] ? `<figure>${cmpSvg(it[m])}<figcaption>${m}｜正確答案 ${it[m].g.length}、預測 ${it[m].p.length}</figcaption></figure>` : "<figure></figure>").join("")}</div>
+    ${lines ? `<ul class="anoms">${lines}</ul>` : ""}</div>`;
+}
+function cmpFiltered() {
+  const out = C.map(it => [it, errs(it)]).filter(([it, e]) => {
+    if (st.g && it.g !== st.g) return false;
+    if (st.held === "held" && !it.held) return false;
+    if (st.held === "seen" && it.held) return false;
+    const d = st.diff;
+    if (d === "anom" && !e.anom) return false;
+    if (d === "missH" && !e.missH) return false;
+    if (d === "fpH" && !e.fpH) return false;
+    if (d === "missC" && !e.missC) return false;
+    if (d === "fpC" && !e.fpC) return false;
+    if (d === "box" && !(e.miss || e.extra)) return false;
+    if (d === "loose" && !e.loose) return false;
+    return true;
+  });
+  if (st.sort === "err") out.sort((a, b) => (b[1].anom - a[1].anom) || (b[1].miss + b[1].extra - a[1].miss - a[1].extra));
+  if (st.sort === "iou") out.sort((a, b) => a[1].miou - b[1].miou);
+  return out.map(x => x[0]);
+}
+function cmpSummary(items) {
+  const s = items.map(errs).reduce((a, e) => { for (const k of ["missH", "fpH", "missC", "fpC", "miss", "extra", "loose"]) a[k] += e[k]; return a; },
+                                 {missH: 0, fpH: 0, missC: 0, fpC: 0, miss: 0, extra: 0, loose: 0});
+  return `<p style="color:var(--mute)">預測來源：${esc(D.compare_sub)}｜目前篩出的 ${items.length} 對共有：漏判熱點 ${s.missH}、誤判熱點 ${s.fpH}、漏判裂痕 ${s.missC}、誤判裂痕 ${s.fpC}、漏框 ${s.miss}、多框 ${s.extra}、IoU&lt;${st.loose} 的框 ${s.loose}。
+    ⚠️ panel 模型用全部訓練資料訓練（樣本內，框會比測試集好看）；標「sc0 驗證」的影像，裂痕與熱點模型沒看過。</p>`;
+}
+
 function filtered() {
   const src = st.tab === "train" ? D.train : D.test;
   return src.filter(it => {
@@ -105,7 +193,17 @@ function opt(id, label, items, val) {
 function bar() {
   const b = document.getElementById("bar");
   const catSel = opt("f-cat", "成因群", [["", "全部"], ...CATS.map(c => [c, c])], st.cat);
-  if (st.tab === "crops") {
+  if (st.tab === "cmp") {
+    b.innerHTML = opt("f-g", "官方分組", [["", "全部"], ...GROUPS.map(g => [g, g])], st.g) +
+      opt("f-held", "影像", [["", "全部"], ["held", "sc0 驗證（異常模型沒看過）"], ["seen", "其他（看過）"]], st.held) +
+      opt("f-diff", "差異", [["anom", "異常有差異"], ["missH", "漏判熱點"], ["fpH", "誤判熱點"], ["missC", "漏判裂痕"], ["fpC", "誤判裂痕"],
+                            ["box", "漏框或多框"], ["loose", "有框不準（IoU 低）"], ["all", "全部影像"]], st.diff) +
+      opt("f-sort", "排序", [["err", "錯誤多的在前"], ["iou", "平均 IoU 低的在前"], ["id", "依編號"]], st.sort) +
+      opt("f-loose", "框不準門檻", [["0.7", "IoU < .7"], ["0.8", "IoU < .8"], ["0.9", "IoU < .9"]], String(st.loose)) +
+      `<label><input type="checkbox" id="f-od"${st.onlyDiff ? " checked" : ""}> 只顯示有差異的框</label>` +
+      `<label><input type="checkbox" id="f-sg"${st.showGt ? " checked" : ""}> 正確答案（虛線）</label>` +
+      `<label><input type="checkbox" id="f-sp"${st.showPred ? " checked" : ""}> 預測（實線）</label>`;
+  } else if (st.tab === "crops") {
     const S = [["train_hotspot", "訓練集熱點"], ["train_crack", "訓練集裂痕"], ["normal", "訓練集正常 IR 模組（對照）"], ["test", `測試集預測熱點（${D.sub}）`]];
     b.innerHTML = S.map(([k, t]) => `<label><input type="checkbox" data-set="${k}"${st.sets[k] ? " checked" : ""}> ${t}</label>`).join("") +
       opt("f-g", "分組", [["", "全部"], ...GROUPS.map(g => [g, g]), ["假色", "測試：假色"], ["灰階", "測試：灰階"]], st.g) + catSel;
@@ -118,6 +216,10 @@ function bar() {
   b.querySelectorAll("select,input").forEach(e => e.onchange = () => {
     if (e.dataset.set) st.sets[e.dataset.set] = e.checked ? 1 : 0;
     else if (e.id === "f-p") st.panels = e.checked;
+    else if (e.id === "f-od") st.onlyDiff = e.checked;
+    else if (e.id === "f-sg") st.showGt = e.checked;
+    else if (e.id === "f-sp") st.showPred = e.checked;
+    else if (e.id === "f-loose") st.loose = +e.value;
     else st[e.id.slice(2)] = e.value;
     st.page = 0; render();
   });
@@ -129,10 +231,25 @@ function lazy() {
   }), {rootMargin: "300px"});
   document.querySelectorAll("svg[data-lazy]").forEach(s => io.observe(s));
 }
+function viewCls() {
+  return [st.onlyDiff ? "only-diff" : "", st.showGt ? "" : "hide-gt", st.showPred ? "" : "hide-pred"].join(" ");
+}
 function render() {
   bar();
   const m = document.getElementById("main");
-  m.className = st.panels ? "" : "hide-panels";
+  m.className = st.tab === "cmp" ? viewCls() : (st.panels ? "" : "hide-panels");
+  document.querySelectorAll(".cmp-only").forEach(x => x.style.display = st.tab === "cmp" ? "" : "none");
+  if (st.tab === "cmp") {
+    if (!C.length) { m.innerHTML = "<p>還沒有對照資料：用 <code>build_viewer.py --train-pred</code> 產生。</p>"; return; }
+    const items = cmpFiltered(), pages = Math.max(1, Math.ceil(items.length / PER));
+    st.page = Math.min(st.page, pages - 1);
+    const pager = `<div class="pager"><button id="pv">← 上一頁</button><span>第 ${st.page + 1} / ${pages} 頁｜共 ${items.length} 對</span><button id="nx">下一頁 →</button></div>`;
+    m.innerHTML = cmpSummary(items) + pager + `<div class="grid">${items.slice(st.page * PER, (st.page + 1) * PER).map(cmpCard).join("")}</div>` + pager;
+    m.querySelectorAll("#pv").forEach(b => b.onclick = () => { if (st.page > 0) { st.page--; render(); scrollTo(0, 0); } });
+    m.querySelectorAll("#nx").forEach(b => b.onclick = () => { if (st.page < pages - 1) { st.page++; render(); scrollTo(0, 0); } });
+    lazy();
+    return;
+  }
   if (st.tab === "crops") {
     const sel = D.crops.filter(c => {
       const key = c.set === "train" ? "train_" + c.lab : c.set;
@@ -162,14 +279,14 @@ function render() {
 }
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
-  st.tab = b.dataset.t; st.page = 0; st.g = ""; st.cat = ""; st.an = "any"; history.replaceState(null, "", "#" + st.tab); render();
+  st.tab = b.dataset.t; st.page = 0; st.g = ""; st.cat = ""; st.an = "any"; st.held = ""; history.replaceState(null, "", "#" + st.tab); render();
 });
 const modal = document.getElementById("modal"), tip = document.getElementById("tip");
 document.addEventListener("click", e => {
   const s = e.target.closest("svg.img");
   if (s && !modal.contains(s)) {
     const c = s.cloneNode(true); c.removeAttribute("data-lazy"); c.querySelector("image").setAttribute("href", s.dataset.src);
-    modal.innerHTML = ""; modal.className = st.panels ? "" : "hide-panels"; modal.appendChild(c); modal.style.display = "flex";
+    modal.innerHTML = ""; modal.className = st.tab === "cmp" ? viewCls() : (st.panels ? "" : "hide-panels"); modal.appendChild(c); modal.style.display = "flex";
   } else if (modal.contains(e.target) && e.target.tagName !== "polygon") modal.style.display = "none";
 });
 document.addEventListener("keydown", e => { if (e.key === "Escape") modal.style.display = "none"; });
@@ -180,7 +297,7 @@ document.addEventListener("mousemove", e => {
   tip.style.left = Math.min(e.clientX + 12, innerWidth - 380) + "px"; tip.style.top = (e.clientY + 12) + "px";
 });
 const h0 = location.hash.slice(1);
-if (["train", "crops", "test"].includes(h0)) document.querySelector(`.tabs button[data-t="${h0}"]`).click(); else render();
+if (["train", "crops", "test", "cmp"].includes(h0)) document.querySelector(`.tabs button[data-t="${h0}"]`).click(); else render();
 </script>
 </body>
 </html>
