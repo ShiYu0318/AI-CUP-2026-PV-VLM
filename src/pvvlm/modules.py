@@ -53,7 +53,7 @@ def dedup_modules(objs, dedup=0.5):
 
 
 def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.5, classifier=None, converted=(),
-                 rgb_of=None):
+                 rgb_of=None, split=None):
     """回傳 (提交, 統計)。
 
     panels：{key: panel 模型 `build()` 的物件}；cracks：{key: 裂痕模型 `build()` 的物件}；
@@ -68,6 +68,14 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
     for k in keys:
         # 1. 定位
         mods, mp = dedup_modules(panels[k], dedup)
+        if split and "/IR/" in k:  # 低對比 IR 的合併大框切成網格（§15.71）
+            g = gray_of(k)
+            c = foreground_contrast(g)
+            if c is not None and c < split.get("max_contrast", 50):
+                n0 = len(mods)
+                mods = split_merged(mods, ratio=split.get("ratio", 2.5), shape=g.shape)
+                mp = [to_polygon(m) for m in mods]
+                st["split_images"] = st.get("split_images", 0) + (len(mods) != n0)
         label = ["solar_panel"] * len(mods)
         # 2. 分類
         if "/EO/" in k:
@@ -188,3 +196,77 @@ def snap_hotspots(sub, panels, keys, gray_of, min_cover=0.5):
         out += [{"label": "solar_panel", "points": m} for m in mods if not any(iou(m, c) > .5 for c, _ in chosen)]
         out += [{"label": "hotspot", "points": c, "reason": r} for c, r in chosen]
         sub[k] = out
+
+
+def _quad_grid(q, n_ab, n_bc):
+    """四邊形 q（4 點，順序 a b c d）雙線性切成 n_ab × n_bc 格；回傳每格的 4 點。"""
+    q = np.asarray(q, np.float64)
+    a, b, c, d = q
+
+    def pt(u, v):  # u 沿 a→b、v 沿 a→d
+        return (1 - u) * (1 - v) * a + u * (1 - v) * b + u * v * c + (1 - u) * v * d
+
+    cells = []
+    for i in range(n_ab):
+        for j in range(n_bc):
+            u0, u1, v0, v1 = i / n_ab, (i + 1) / n_ab, j / n_bc, (j + 1) / n_bc
+            cells.append([pt(u0, v0).tolist(), pt(u1, v0).tolist(), pt(u1, v1).tolist(), pt(u0, v1).tolist()])
+    return cells
+
+
+def foreground_contrast(gray, dark=20):
+    """前景（灰階 > dark）的第 95 − 第 5 百分位；前景太少回傳 None。訓練 IR 的 1 分位 47、5 分位 57（§15.69）。"""
+    fg = gray[gray > dark]
+    return float(np.percentile(fg, 95) - np.percentile(fg, 5)) if fg.size > 500 else None
+
+
+def split_merged(mods, ratio=2.5, ref_q=25, min_boxes=4, max_cells=40, shape=None):
+    """把一張影像裡明顯合併了好幾片模組的大框切成網格（RESULTS.md §15.71）。
+
+    低對比遠景 IR 的模組分隔線幾乎看不見，模型把整組陣列框成一個物件（§15.68～§15.69）。
+    參考模組＝同圖框面積第 ref_q 百分位最接近的那個框；面積 ≥ ratio 倍參考的框依參考模組的長、短邊切成網格
+    （兩種擺向都試，取格子面積最接近參考的）；格子與既有小框重疊 > 一半就丟。回傳新的 points 清單。
+    """
+    if len(mods) < min_boxes:
+        return list(mods)
+    ps = [to_polygon(m) for m in mods]
+    areas = np.array([p.area if p is not None else 0.0 for p in ps])
+    inner = np.array([p is not None and (shape is None or (p.bounds[0] > 3 and p.bounds[1] > 3
+                      and p.bounds[2] < shape[1] - 4 and p.bounds[3] < shape[0] - 4)) for p in ps])
+    cand = inner & (areas > 0)  # 碰到影像邊緣的框（被切掉的模組）不當參考；不夠就全部用
+    if cand.sum() < min_boxes:
+        cand = areas > 0
+    ref_a = np.percentile(areas[cand], ref_q)
+    ref = ps[int(np.argmin(np.where(cand, np.abs(areas - ref_a), np.inf)))]
+    r = np.asarray(ref.minimum_rotated_rectangle.exterior.coords)[:4]
+    e = sorted([np.linalg.norm(r[1] - r[0]), np.linalg.norm(r[2] - r[1])])
+    short, long_ = e
+    small = [m for m, a in zip(mods, areas) if a < ratio * ref_a]
+    small_p = [to_polygon(m) for m in small]
+    out = list(small)
+    for m, p, a in zip(mods, ps, areas):
+        if a < ratio * ref_a:
+            continue
+        q = np.asarray(m, np.float64)
+        if len(q) != 4:
+            out.append(m)
+            continue
+        ab = (np.linalg.norm(q[1] - q[0]) + np.linalg.norm(q[2] - q[3])) / 2
+        bc = (np.linalg.norm(q[3] - q[0]) + np.linalg.norm(q[2] - q[1])) / 2
+        best = None
+        for s_ab, s_bc in ((long_, short), (short, long_)):
+            n1, n2 = max(1, round(ab / s_ab)), max(1, round(bc / s_bc))
+            err = abs(np.log((ab / n1) * (bc / n2) / ref.area))
+            if best is None or err < best[0]:
+                best = (err, n1, n2)
+        _, n1, n2 = best
+        if n1 * n2 < 2 or n1 * n2 > max_cells:
+            out.append(m)
+            continue
+        for cell in _quad_grid(q, n1, n2):
+            cp = to_polygon(cell)
+            if cp is None or any(cp.intersects(s) and cp.intersection(s).area > 0.5 * min(cp.area, s.area)
+                                 for s in small_p if s is not None):
+                continue
+            out.append(cell)
+    return out
