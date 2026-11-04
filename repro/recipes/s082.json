@@ -1,0 +1,57 @@
+{
+ "_說明": "S077 為底；DINOv2 熱點來源只用在灰階 IR（假色 IR 去掉只有 DINOv2 支持的 134 片，其白點分數中位 40、兩者都支持的 59；灰階不動以守住成因覆蓋，§15.73）。 權重放在 cache/weights/（不在 repo），sha256 前 12 碼用來核對。",
+ "mode": "module_first",
+ "panel": {
+  "weights": "cache/weights/all_3cls_s1024_final.pt",
+  "sha256": "133d1e65c86e",
+  "imgsz": 1024,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5,
+  "shape": "linefit",
+  "crack_shape": "quad"
+ },
+ "crack": {
+  "weights": "cache/weights/fold0_3cls_n768_best.pt",
+  "sha256": "02bc8d8f089b",
+  "imgsz": 768,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5
+ },
+ "hotspot": [
+  {
+   "type": "dino",
+   "module_weights": "cache/weights/fold0_n768_ep1.pt",
+   "sha256": "24cafe588cfb",
+   "variant": "yolo_dinoctx_L3",
+   "module_conf": 0.5,
+   "only": "gray"
+  },
+  {
+   "type": "yolo",
+   "weights": "cache/weights/fold0_3cls_syn2_best.pt",
+   "sha256": "7b2fcb4bc3ea",
+   "imgsz": 768,
+   "conf": 0.7
+  }
+ ],
+ "hotspot_classifier": [
+  {
+   "type": "contrast",
+   "thr": 1.8,
+   "only": "false_color",
+   "combine": "or"
+  },
+  {
+   "type": "dots",
+   "thr": 20,
+   "only": "false_color",
+   "combine": "and"
+  }
+ ],
+ "norm_dir": "data/test_set_lum",
+ "norm_method": "bt601"
+}
