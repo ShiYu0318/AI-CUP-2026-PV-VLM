@@ -159,6 +159,31 @@ def add_gradient(img, poly, rng):
     return np.clip(img.astype(np.float32) + (amp * blob * mask)[..., None], 0, 255).astype(np.uint8)
 
 
+def palette_bt601(img, rng):
+    """與 `palette_testlike` 相同的假色模擬，但轉回灰階改用官方 baseline 的 BT.601 亮度公式（§15.71）。
+
+    S073 起測試集假色 IR 用 BT.601 轉灰階（S062、S073 驗證比色盤反查好），訓練影像的模擬要走同一條路。
+    """
+    from pvvlm.palette import palettes
+
+    g = img[..., 0].astype(np.float32)
+    fg = g > 12
+    if fg.sum() < 500:
+        return img
+    p50 = np.percentile(g[fg], 50)
+    slope, target = rng.uniform(1.4, 1.9), rng.uniform(190, 215)
+    g2 = np.clip((g - p50) * slope + target, 0, 255).astype(np.uint8)
+    names = sorted(palettes())
+    lut = palettes()[names[int(rng.integers(len(names)))]]
+    bgr = lut[g2][..., ::-1].astype(np.uint8)
+    bgr[~fg] = 0
+    ok, enc = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(85, 96))])
+    bgr = cv2.imdecode(enc, cv2.IMREAD_COLOR).astype(np.float32)
+    gray = np.clip(0.114 * bgr[..., 0] + 0.587 * bgr[..., 1] + 0.299 * bgr[..., 2], 0, 255).astype(np.uint8)
+    gray[~fg] = 0
+    return np.repeat(gray[..., None], 3, 2)
+
+
 def main_v2(a, rng):
     """第二版：只合成 IR——色盤來回（60%）＋銳利圓形熱斑＋困難負樣本漸層。"""
     src, dst = os.path.abspath(a.src), os.path.abspath(a.dst)
@@ -181,7 +206,7 @@ def main_v2(a, rng):
             for i in pick[nh:]:
                 img = add_gradient(img, labs[i][1], rng); n["neg"] += 1
         if rng.random() < 0.6:
-            img = palette_roundtrip(img, rng); n["pal"] += 1
+            img = (palette_bt601 if a.bt601 else palette_roundtrip)(img, rng); n["pal"] += 1
         cv2.imwrite(f"{dst}/images/train/syn_{stem}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
         with open(f"{dst}/labels/train/syn_{stem}.txt", "w") as fo:
             for k, pts in labs:
@@ -219,6 +244,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--v2", action="store_true", help="第二版：只合成 IR（色盤來回＋圓形熱斑＋困難負樣本，§15.29）")
     ap.add_argument("--palette-only", action="store_true", help="只做色盤來回、不合成熱點（§15.43）")
+    ap.add_argument("--bt601", action="store_true", help="--v2 的色盤來回改用測試集式模擬＋BT.601 轉灰階（§15.71）")
     ap.add_argument("--testlike", action="store_true", help="色盤來回改用與測試集統計對得上的模擬（§15.46）")
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
