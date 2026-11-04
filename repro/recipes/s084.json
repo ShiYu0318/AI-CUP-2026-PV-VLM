@@ -1,0 +1,56 @@
+{
+ "_說明": "S077 為底；裂痕來源改用 panel 的全資料 YOLO26s-1024（原本 fold0_3cls_n768 只用場景折 0 的訓練部分），測裂痕召回（§15.76）。 權重放在 cache/weights/（不在 repo），sha256 前 12 碼用來核對。",
+ "mode": "module_first",
+ "panel": {
+  "weights": "cache/weights/all_3cls_s1024_final.pt",
+  "sha256": "133d1e65c86e",
+  "imgsz": 1024,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5,
+  "shape": "linefit",
+  "crack_shape": "quad"
+ },
+ "crack": {
+  "weights": "cache/weights/all_3cls_s1024_final.pt",
+  "sha256": "133d1e65c86e",
+  "imgsz": 1024,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5
+ },
+ "hotspot": [
+  {
+   "type": "dino",
+   "module_weights": "cache/weights/fold0_n768_ep1.pt",
+   "sha256": "24cafe588cfb",
+   "variant": "yolo_dinoctx_L3",
+   "module_conf": 0.5
+  },
+  {
+   "type": "yolo",
+   "weights": "cache/weights/fold0_3cls_syn2_best.pt",
+   "sha256": "7b2fcb4bc3ea",
+   "imgsz": 768,
+   "conf": 0.7
+  }
+ ],
+ "hotspot_classifier": [
+  {
+   "type": "contrast",
+   "thr": 1.8,
+   "only": "false_color",
+   "combine": "or"
+  },
+  {
+   "type": "dots",
+   "thr": 20,
+   "only": "false_color",
+   "combine": "and"
+  }
+ ],
+ "norm_dir": "data/test_set_lum",
+ "norm_method": "bt601"
+}
