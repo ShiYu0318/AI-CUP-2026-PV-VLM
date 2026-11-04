@@ -95,3 +95,14 @@ def test_classifier_list_applies_in_order():
     sub = run(det, classifier=[{"type": "contrast", "thr": 2.0, "combine": "or"},
                                {"type": "contrast", "thr": 2.0, "combine": "and"}])[0]
     assert labels(sub, IR) == ["solar_panel", "solar_panel", "hotspot", "solar_panel"]
+
+
+def test_blend_quads_averages_matched_corners_and_keeps_unmatched():
+    from pvvlm.modules import blend_quads
+
+    lf = [SQ(0, 0, 40), SQ(300, 300, 40)]
+    q = [[[4, 0], [4, 40], [44, 40], [44, 0]]]  # 同一片、角點順序不同、整體右移 4
+    out = blend_quads(lf, q, 0.5)
+    assert np.allclose(out[0], [[2, 0], [42, 0], [42, 40], [2, 40]])
+    assert out[1] == SQ(300, 300, 40)  # 沒有配對的保留原樣
+    assert blend_quads(lf, q, 1.0) == lf

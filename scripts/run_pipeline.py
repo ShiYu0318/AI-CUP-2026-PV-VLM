@@ -26,6 +26,8 @@
   （四邊各擬合直線取交點，補回被圓角切掉的角；§15.65）；非預設值的快取資料夾加上 `_linefit`
 - `module_split`（可選，module_first）：`{"max_contrast": 50, "ratio": 2.5}`——前景對比（p95 − p5）低於門檻的 IR
   （訓練 IR 的 1 分位 47），把面積 ≥ ratio 倍參考模組的合併大框切成網格（§15.71）
+- `panel.blend`（可選，搭配 `shape: linefit`）：`{"EO": .75, "IR_gray": .75, "IR_false_color": 1.0}`——
+  每個 linefit 四邊形與同一片的 DP 四邊形角點加權平均（權重是 linefit 的比例），依影像類型分開（§15.74）
 - `panel.crack_shape`（可選，module_first）：裂痕模組改用這種四邊形（取該 panel 模型另一種形狀預測中 IoU 最高的框）；
   linefit 模組集合＋`"crack_shape": "quad"` ＝ 裂痕框與 DP 版逐一相同（§15.66）
 - `"mode": "module_first"`（可選）：照競賽規則的順序「定位 → 分類 → 根因」——
@@ -182,6 +184,16 @@ def main():
         pick = lambda p: {k: p.get(k, v) for k, v in DEFAULTS.items()}  # noqa: E731
         panels, _ = run_build(rc["panel"]["weights"], rc["panel"].get("imgsz", 768), pick(rc["panel"]),
                               rc["panel"].get("shape", "quad"))
+        if rc["panel"].get("blend"):  # linefit 與 DP 四邊形角點加權平均（§15.74）
+            from pvvlm.modules import blend_quads
+
+            bl = rc["panel"]["blend"]
+            conv0 = set(json.load(open(os.path.join(a.norm_dir, "normalize_manifest.json")))["converted"])
+            alt, _ = run_build(rc["panel"]["weights"], rc["panel"].get("imgsz", 768), pick(rc["panel"]), "quad")
+            for k in keys:
+                kind = "EO" if modality_of(k) == "EO" else ("IR_false_color" if os.path.basename(k) in conv0 else "IR_gray")
+                pts = blend_quads([o["points"] for o in panels[k]], [o["points"] for o in alt[k]], bl.get(kind, 1.0))
+                panels[k] = [dict(o, points=q) for o, q in zip(panels[k], pts)]
         cracks, _ = run_build(rc["crack"]["weights"], rc["crack"].get("imgsz", 768), pick(rc["crack"]),
                               rc["crack"].get("shape", "quad"))
         sources, scored = [], []

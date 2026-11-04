@@ -270,3 +270,38 @@ def split_merged(mods, ratio=2.5, ref_q=25, min_boxes=4, max_cells=40, shape=Non
                 continue
             out.append(cell)
     return out
+
+
+def _align_corners(a, b):
+    """b 的 4 個角重新排序（旋轉、反向）成與 a 逐點最接近的對應。"""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    cands = [np.roll(c, r, 0) for c in (b, b[::-1]) for r in range(4)]
+    return min(cands, key=lambda c: np.linalg.norm(a - c, axis=1).sum())
+
+
+def blend_quads(primary, alt, alpha, min_iou=0.7):
+    """primary 的每個四邊形與 alt 中 IoU 最高（≥ min_iou）的四邊形角點加權平均：alpha × primary ＋ (1 − alpha) × alt。
+
+    linefit（primary）補回圓角切掉的角，但近拍大模組的角會外推；DP（alt）相反——兩者平均在官方 4 折上
+    EO 與灰階 IR 最好（α = .75），假色 IR 維持純 linefit（RESULTS.md §15.74）。配不到的保留原樣。
+    """
+    if alpha >= 1:
+        return list(primary)
+    ap = [to_polygon(m) for m in alt]
+    out = []
+    for m in primary:
+        p = to_polygon(m)
+        best, best_iou = None, min_iou
+        if p is not None and len(m) == 4:
+            for j, q in enumerate(ap):
+                if q is None or len(alt[j]) != 4 or not p.intersects(q):
+                    continue
+                v = p.intersection(q).area / p.union(q).area
+                if v >= best_iou:
+                    best, best_iou = j, v
+        if best is None:
+            out.append(m)
+            continue
+        a = np.asarray(m, float)
+        out.append((alpha * a + (1 - alpha) * _align_corners(a, alt[best])).tolist())
+    return out
