@@ -1,0 +1,52 @@
+{
+ "_說明": "S076 為底；前景對比 < 50（低於訓練 IR 的 1 分位）的 IR，把面積 ≥ 2.5 倍參考模組的合併大框切成網格（§15.71）；官方 4 折上不改動任何影像。 權重放在 cache/weights/（不在 repo），sha256 前 12 碼用來核對。",
+ "mode": "module_first",
+ "panel": {
+  "weights": "cache/weights/all_3cls_s1024_final.pt",
+  "sha256": "133d1e65c86e",
+  "imgsz": 1024,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5,
+  "shape": "linefit",
+  "crack_shape": "quad"
+ },
+ "crack": {
+  "weights": "cache/weights/fold0_3cls_n768_best.pt",
+  "sha256": "02bc8d8f089b",
+  "imgsz": 768,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5
+ },
+ "hotspot": [
+  {
+   "type": "dino",
+   "module_weights": "cache/weights/fold0_n768_ep1.pt",
+   "sha256": "24cafe588cfb",
+   "variant": "yolo_dinoctx_L3",
+   "module_conf": 0.5
+  },
+  {
+   "type": "yolo",
+   "weights": "cache/weights/fold0_3cls_syn2_best.pt",
+   "sha256": "7b2fcb4bc3ea",
+   "imgsz": 768,
+   "conf": 0.7
+  }
+ ],
+ "hotspot_classifier": {
+  "type": "contrast",
+  "thr": 1.8,
+  "only": "false_color",
+  "combine": "or"
+ },
+ "norm_dir": "data/test_set_lum",
+ "norm_method": "bt601",
+ "module_split": {
+  "max_contrast": 50,
+  "ratio": 2.5
+ }
+}
