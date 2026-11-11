@@ -120,3 +120,12 @@ def test_dots_classifier_shrink_ignores_edge_dots():
     drop = module_first(panels, {}, det, [IR], lambda k: gray_with_hot(0), rgb_of=lambda k: rgb,
                         classifier={"type": "dots", "thr": 60, "shrink": 0.2, "combine": "and"})[0]
     assert labels(keep, IR)[1] == "hotspot" and labels(drop, IR)[1] == "solar_panel"
+
+
+def test_meanz_topk_picks_the_brightest_modules_per_image():
+    g = np.full((60, 200), 100, np.uint8)
+    g[5:35, 55:85] = 160   # 第 1 片整片偏亮
+    g[5:35, 155:185] = 140  # 第 3 片次亮
+    panels = {IR: [{"label": "solar_panel", "points": m} for m in MODS], EO: []}
+    sub = module_first(panels, {}, [], [IR], lambda k: g, classifier={"type": "meanz", "topk": 2, "combine": "replace"})[0]
+    assert labels(sub, IR) == ["solar_panel", "hotspot", "solar_panel", "hotspot"]

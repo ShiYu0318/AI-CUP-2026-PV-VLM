@@ -40,6 +40,27 @@ def contrast_scores(gray, polys):
     return loc / (np.median(loc) + 1e-6) if len(loc) >= 2 else np.zeros(len(loc))
 
 
+def mean_z_scores(gray, polys):
+    """每片模組的平均亮度相對同圖所有模組的穩健 z 分數：(mean − median) ÷ (1.4826 × MAD)。
+
+    探針用（docs/10 §五 A2）：測試集每張假色圖 5 片以上熱點，標註定義可能是「整片偏熱」而非局部亮點。
+    """
+    import cv2
+
+    means = []
+    for p in polys:
+        mk = np.zeros(gray.shape, np.uint8)
+        cv2.fillPoly(mk, [np.round(np.asarray(p)).astype(np.int32)], 1)
+        v = gray[mk > 0]
+        means.append(float(v.mean()) if v.size else 0.0)
+    m = np.asarray(means)
+    if len(m) < 2:
+        return np.zeros(len(m))
+    med = np.median(m)
+    mad = 1.4826 * np.median(np.abs(m - med)) + 1e-6
+    return (m - med) / mad
+
+
 def dedup_modules(objs, dedup=0.5):
     """依輸出順序（信心高者優先）類別無關去重：重疊面積 > dedup × 較小者就丟。回傳 (points 清單, 多邊形清單)。"""
     mods, mp = [], []
@@ -58,7 +79,8 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
 
     panels：{key: panel 模型 `build()` 的物件}；cracks：{key: 裂痕模型 `build()` 的物件}；
     sources：[{key: [熱點物件]}, ...]；gray_of(key) → 灰階影像；converted：假色 IR 的檔名集合。
-    classifier：`{"type": "contrast"|"dots", "thr": t, "only": "false_color"?, "combine": "replace"|"and"|"or"}`；
+    classifier：`{"type": "contrast"|"dots"|"meanz", "thr": t 或 "topk": k, "only": "false_color"?, "combine": "replace"|"and"|"or"}`；
+        meanz＝模組平均亮度的同圖穩健 z 分數（docs/10 §五 A2 探針）；
         contrast＝正規化灰階上的 (p99 − 平均) ÷ 同圖中位，dots＝原始影像（rgb_of(key)）上的點狀亮點分數
         （`hotdot.module_scores`，§15.56、§15.69；`shrink` 內縮比例，預設 .12，.2 時貼邊亮點不算——接線盒／反光，§15.79）；也可給清單，依序套用（每一個都以前一個的結果為偵測結果）
     """
@@ -105,16 +127,22 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
             j = max(cand, key=(lambda j: cover[j]) if kind == "crack" else local)
             label[j] = kind
         for clf in (classifier if isinstance(classifier, list) else [classifier] if classifier else []):
-            if ("/IR/" not in k or clf.get("type") not in ("contrast", "dots")
+            if ("/IR/" not in k or clf.get("type") not in ("contrast", "dots", "meanz")
                     or (clf.get("only") == "false_color" and os.path.basename(k) not in converted)):
                 continue
             if clf["type"] == "contrast":
                 scores = contrast_scores(gray(), mods)
+            elif clf["type"] == "meanz":
+                scores = mean_z_scores(gray(), mods)
             else:
                 from .hotdot import module_scores
 
                 scores = module_scores(rgb_of(k), mods, shrink=clf.get("shrink", 0.12)) if mods else []
-            hot = [v >= clf["thr"] for v in scores]
+            if clf.get("topk"):  # 每張影像取分數最高的 k 片（且分數 > 0）
+                order = sorted(range(len(scores)), key=lambda i: -scores[i])[:clf["topk"]]
+                hot = [i in order and scores[i] > 0 for i in range(len(scores))]
+            else:
+                hot = [v >= clf["thr"] for v in scores]
             det = [lab == "hotspot" for lab in label]
             comb = clf.get("combine", "replace")
             pick = hot if comb == "replace" else ([a and b for a, b in zip(det, hot)] if comb == "and"
