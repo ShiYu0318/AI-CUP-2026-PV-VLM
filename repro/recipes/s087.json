@@ -1,0 +1,55 @@
+{
+ "_說明": "S083 為底；探針：假色 IR 的熱點全部換成「模組平均亮度的同圖穩健 z 分數」最高的 6 片（與 S077 每張 6.2 片同量級），驗證測試集標註是否為「整片偏熱」而非局部亮點（docs/10 §五 A2）；灰階不動。 權重放在 cache/weights/（不在 repo），sha256 前 12 碼用來核對。",
+ "mode": "module_first",
+ "panel": {
+  "weights": "cache/weights/all_3cls_s1024_final.pt",
+  "sha256": "133d1e65c86e",
+  "imgsz": 1024,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5,
+  "shape": "linefit",
+  "crack_shape": "quad",
+  "blend": {
+   "EO": 0.75,
+   "IR_gray": 0.75,
+   "IR_false_color": 1.0
+  }
+ },
+ "crack": {
+  "weights": "cache/weights/fold0_3cls_n768_best.pt",
+  "sha256": "02bc8d8f089b",
+  "imgsz": 768,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5
+ },
+ "hotspot": [
+  {
+   "type": "dino",
+   "module_weights": "cache/weights/fold0_n768_ep1.pt",
+   "sha256": "24cafe588cfb",
+   "variant": "yolo_dinoctx_L3",
+   "module_conf": 0.5
+  },
+  {
+   "type": "yolo",
+   "weights": "cache/weights/fold0_3cls_syn2_best.pt",
+   "sha256": "7b2fcb4bc3ea",
+   "imgsz": 768,
+   "conf": 0.7
+  }
+ ],
+ "hotspot_classifier": [
+  {
+   "type": "meanz",
+   "topk": 6,
+   "only": "false_color",
+   "combine": "replace"
+  }
+ ],
+ "norm_dir": "data/test_set_lum",
+ "norm_method": "bt601"
+}
