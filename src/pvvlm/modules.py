@@ -60,7 +60,7 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
     sources：[{key: [熱點物件]}, ...]；gray_of(key) → 灰階影像；converted：假色 IR 的檔名集合。
     classifier：`{"type": "contrast"|"dots", "thr": t, "only": "false_color"?, "combine": "replace"|"and"|"or"}`；
         contrast＝正規化灰階上的 (p99 − 平均) ÷ 同圖中位，dots＝原始影像（rgb_of(key)）上的點狀亮點分數
-        （`hotdot.module_scores`，§15.56、§15.69）；也可給清單，依序套用（每一個都以前一個的結果為偵測結果）
+        （`hotdot.module_scores`，§15.56、§15.69；`shrink` 內縮比例，預設 .12，.2 時貼邊亮點不算——接線盒／反光，§15.79）；也可給清單，依序套用（每一個都以前一個的結果為偵測結果）
     """
     from .postprocess import assign_reasons
 
@@ -113,7 +113,7 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
             else:
                 from .hotdot import module_scores
 
-                scores = module_scores(rgb_of(k), mods) if mods else []
+                scores = module_scores(rgb_of(k), mods, shrink=clf.get("shrink", 0.12)) if mods else []
             hot = [v >= clf["thr"] for v in scores]
             det = [lab == "hotspot" for lab in label]
             comb = clf.get("combine", "replace")

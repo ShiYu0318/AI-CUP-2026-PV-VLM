@@ -106,3 +106,17 @@ def test_blend_quads_averages_matched_corners_and_keeps_unmatched():
     assert np.allclose(out[0], [[2, 0], [42, 0], [42, 40], [2, 40]])
     assert out[1] == SQ(300, 300, 40)  # 沒有配對的保留原樣
     assert blend_quads(lf, q, 1.0) == lf
+
+
+def test_dots_classifier_shrink_ignores_edge_dots():
+    import cv2
+
+    rgb = np.full((60, 200, 3), 120, np.uint8)
+    cv2.circle(rgb, (MODS[1][0][0] + 3, 20), 2, (255, 255, 255), -1)  # 第 1 片模組左緣的亮點
+    panels = {IR: [{"label": "solar_panel", "points": m} for m in MODS], EO: []}
+    det = [{IR: [{"label": "hotspot", "points": MODS[1]}]}]
+    keep = module_first(panels, {}, det, [IR], lambda k: gray_with_hot(0), rgb_of=lambda k: rgb,
+                        classifier={"type": "dots", "thr": 60, "shrink": 0.02, "combine": "and"})[0]
+    drop = module_first(panels, {}, det, [IR], lambda k: gray_with_hot(0), rgb_of=lambda k: rgb,
+                        classifier={"type": "dots", "thr": 60, "shrink": 0.2, "combine": "and"})[0]
+    assert labels(keep, IR)[1] == "hotspot" and labels(drop, IR)[1] == "solar_panel"
