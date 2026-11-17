@@ -61,6 +61,49 @@ def mean_z_scores(gray, polys):
     return (m - med) / mad
 
 
+def _order_quad(pts):
+    """四點依角度排成順時針（影像座標），左上角（x+y 最小）起。"""
+    c = pts.mean(0)
+    p = pts[np.argsort(np.arctan2(pts[:, 1] - c[1], pts[:, 0] - c[0]))]
+    return np.roll(p, -int(np.argmin(p[:, 0] + p[:, 1])), 0)
+
+
+def rectify_module(lum, poly, w=48, h=80):
+    """模組透視校正成 w×h 的直式小圖（橫式模組轉 90 度）。非四點多邊形先取最小外接矩形。"""
+    import cv2
+
+    pts = np.asarray(poly, np.float32)
+    if len(pts) != 4:
+        pts = cv2.boxPoints(cv2.minAreaRect(pts))
+    p = _order_quad(pts.astype(np.float32))
+    land = np.linalg.norm(p[1] - p[0]) > np.linalg.norm(p[3] - p[0])
+    dst = (np.float32([[0, 0], [h, 0], [h, w], [0, w]]) if land else np.float32([[0, 0], [w, 0], [w, h], [0, h]]))
+    c = cv2.warpPerspective(lum, cv2.getPerspectiveTransform(p, dst), (h, w) if land else (w, h), flags=cv2.INTER_AREA)
+    return np.ascontiguousarray(np.rot90(c) if land else c)
+
+
+def template_scores(img, polys, w=48, h=80, min_mods=4):
+    """去樣板殘差分數（docs/11 §2.1 H-b）：同圖每片模組校正後減掉自己的中位數，再減掉同圖逐像素中位樣板；
+    分數 = 殘差（σ=1 平滑、去掉 2 像素邊）的最大值 − 中位數。
+
+    每片模組同一位置都有的亮區（接線盒、固定件）在樣板裡、會被消掉；只有這片獨有的亮斑留下。
+    img 可為灰階或 BGR（BGR 取三通道平均，與 hotdot 相同）。模組少於 min_mods 片時不減樣板。
+    """
+    import cv2
+
+    if not len(polys):
+        return np.zeros(0)
+    lum = img.astype(np.float32) if img.ndim == 2 else img.astype(np.float32).mean(2)
+    S = np.stack([rectify_module(lum, p, w, h) for p in polys])
+    Z = S - np.median(S.reshape(len(S), -1), 1)[:, None, None]
+    T = np.median(Z, 0) if len(S) >= min_mods else np.zeros_like(Z[0])
+    out = []
+    for z in Z:
+        r = cv2.GaussianBlur(z - T, (0, 0), 1.0)[2:-2, 2:-2]
+        out.append(float(r.max() - np.median(r)))
+    return np.asarray(out)
+
+
 def dedup_modules(objs, dedup=0.5):
     """依輸出順序（信心高者優先）類別無關去重：重疊面積 > dedup × 較小者就丟。回傳 (points 清單, 多邊形清單)。"""
     mods, mp = [], []
@@ -74,13 +117,13 @@ def dedup_modules(objs, dedup=0.5):
 
 
 def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.5, classifier=None, converted=(),
-                 rgb_of=None, split=None):
+                 rgb_of=None, split=None, fill=None):
     """回傳 (提交, 統計)。
 
     panels：{key: panel 模型 `build()` 的物件}；cracks：{key: 裂痕模型 `build()` 的物件}；
     sources：[{key: [熱點物件]}, ...]；gray_of(key) → 灰階影像；converted：假色 IR 的檔名集合。
     classifier：`{"type": "contrast"|"dots"|"meanz", "thr": t 或 "topk": k, "only": "false_color"?, "combine": "replace"|"and"|"or"}`；
-        meanz＝模組平均亮度的同圖穩健 z 分數（docs/10 §五 A2 探針）；
+        meanz＝模組平均亮度的同圖穩健 z 分數（docs/10 §五 A2 探針）；tmpl＝去樣板殘差（`template_scores`，docs/11 §2.1）；
         contrast＝正規化灰階上的 (p99 − 平均) ÷ 同圖中位，dots＝原始影像（rgb_of(key)）上的點狀亮點分數
         （`hotdot.module_scores`，§15.56、§15.69；`shrink` 內縮比例，預設 .12，.2 時貼邊亮點不算——接線盒／反光，§15.79）；也可給清單，依序套用（每一個都以前一個的結果為偵測結果）
     """
@@ -98,6 +141,11 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
                 mods = split_merged(mods, ratio=split.get("ratio", 2.5), shape=g.shape)
                 mp = [to_polygon(m) for m in mods]
                 st["split_images"] = st.get("split_images", 0) + (len(mods) != n0)
+        if fill is not None:  # 前景中沒被框到、像一片模組的連通區補框（`fill_uncovered`）
+            n0 = len(mods)
+            mods = fill_uncovered(mods, rgb_of(k), **fill)
+            mp = mp + [to_polygon(m) for m in mods[n0:]]
+            st["filled"] = st.get("filled", 0) + len(mods) - n0
         label = ["solar_panel"] * len(mods)
         # 2. 分類
         if "/EO/" in k:
@@ -127,19 +175,22 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
             j = max(cand, key=(lambda j: cover[j]) if kind == "crack" else local)
             label[j] = kind
         for clf in (classifier if isinstance(classifier, list) else [classifier] if classifier else []):
-            if ("/IR/" not in k or clf.get("type") not in ("contrast", "dots", "meanz")
+            if ("/IR/" not in k or clf.get("type") not in ("contrast", "dots", "meanz", "tmpl")
                     or (clf.get("only") == "false_color" and os.path.basename(k) not in converted)):
                 continue
             if clf["type"] == "contrast":
                 scores = contrast_scores(gray(), mods)
             elif clf["type"] == "meanz":
                 scores = mean_z_scores(gray(), mods)
+            elif clf["type"] == "tmpl":
+                scores = template_scores(rgb_of(k), mods)
             else:
                 from .hotdot import module_scores
 
                 scores = module_scores(rgb_of(k), mods, shrink=clf.get("shrink", 0.12)) if mods else []
-            if clf.get("topk"):  # 每張影像取分數最高的 k 片（且分數 > 0）
-                order = sorted(range(len(scores)), key=lambda i: -scores[i])[:clf["topk"]]
+            if clf.get("topk"):  # 每張影像取分數最高的 k 片（且分數 > 0）；"same"＝k 取目前已判熱點的片數（只換選片）
+                kk = label.count("hotspot") if clf["topk"] == "same" else clf["topk"]
+                order = sorted(range(len(scores)), key=lambda i: -scores[i])[:kk]
                 hot = [i in order and scores[i] > 0 for i in range(len(scores))]
             else:
                 hot = [v >= clf["thr"] for v in scores]
@@ -155,6 +206,78 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
     # 3. 根因
     assign_reasons(sub, lambda k: k.replace("/EO/", "/IR/") if "/EO/" in k else k.replace("/IR/", "/EO/"))
     return sub, st
+
+
+def drop_shared_spots(sub, keys, rgb_of, tol=6.0, same=4.0, only=None):
+    """相鄰兩片熱點的最強亮點是同一個（落在兩片之間的暗縫上）→ 只留亮點最深入的那片（docs/11 §2.1 H-e）。
+
+    每片熱點取「模組內或外擴 tol 像素內」對比最高的點狀亮點（`hotdot.dot_map`）；兩片的最強點距離 ≤ same
+    視為同一個亮斑，亮點到邊界有號距離較小（較外側）的那片退回 solar_panel。only：只處理這些檔名（假色 IR）。
+    回傳退回的片數。根因由呼叫端重新指定。
+    """
+    import cv2
+
+    from .hotdot import dot_map
+
+    n = 0
+    for k in keys:
+        if "/IR/" not in k or (only is not None and os.path.basename(k) not in only):
+            continue
+        hs = [o for o in sub[k] if o["label"] == "hotspot"]
+        if len(hs) < 2:
+            continue
+        dots = dot_map(rgb_of(k))
+        best = []
+        for o in hs:
+            p = np.asarray(o["points"], np.float32)
+            c = [(v, x, y, cv2.pointPolygonTest(p, (float(x), float(y)), True)) for x, y, v in dots]
+            c = [t for t in c if t[3] >= -tol]
+            best.append(max(c) if c else None)
+        drop = set()
+        for a in range(len(hs)):
+            for b in range(a + 1, len(hs)):
+                if best[a] and best[b] and np.hypot(best[a][1] - best[b][1], best[a][2] - best[b][2]) <= same:
+                    drop.add(a if best[a][3] < best[b][3] else b)
+        for i in drop:
+            hs[i]["label"] = "solar_panel"
+            hs[i].pop("reason", None)
+        n += len(drop)
+    return n
+
+
+def fill_uncovered(mods, img, min_frac=0.5, edge_frac=0.2, max_frac=1.6, rect=0.8, margin=3, dark=12):
+    """前景中沒被任何模組框蓋到、大小像一片模組的連通區補成 panel 框（docs/10 §七 1、docs/11 §3.1）。
+
+    資料集把標註框以外塗黑（訓練 GT 前景覆蓋 .998）→ 看得見的模組都是 GT。
+    連通區面積 ∈ [min_frac, max_frac] × 同圖模組中位面積（碰到影像邊界的半片模組下限放寬為 edge_frac），
+    且面積 ÷ 最小外接矩形 ≥ rect 時，用最小外接矩形補一個四邊形。img：BGR 或灰階；回傳新的模組清單。
+    """
+    import cv2
+
+    if len(mods) < 3:
+        return list(mods)
+    fg = (img.max(2) if img.ndim == 3 else img) > dark
+    h, w = fg.shape
+    cov = np.zeros((h, w), np.uint8)
+    for m in mods:
+        cv2.fillPoly(cov, [np.round(np.asarray(m)).astype(np.int32)], 1)
+    cov = cv2.dilate(cov, np.ones((2 * margin + 1, 2 * margin + 1), np.uint8))
+    res = cv2.morphologyEx((fg & (cov == 0)).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    ref = float(np.median([cv2.contourArea(np.asarray(m, np.float32)) for m in mods]))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(res, connectivity=4)
+    out = list(mods)
+    for i in range(1, n):
+        a = st[i, cv2.CC_STAT_AREA]
+        x, y, bw, bh = st[i, :4]
+        edge = x <= 1 or y <= 1 or x + bw >= w - 1 or y + bh >= h - 1
+        if not ((edge_frac if edge else min_frac) * ref <= a <= max_frac * ref):
+            continue
+        cnt = cv2.findContours((lab == i).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0][0]
+        r = cv2.minAreaRect(cnt)
+        if a / max(r[1][0] * r[1][1], 1) < rect:
+            continue
+        out.append(cv2.boxPoints(r).tolist())
+    return out
 
 
 def reshape_labels(sub, alt_panels, labels, min_iou=0.5):

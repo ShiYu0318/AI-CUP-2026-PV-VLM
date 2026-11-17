@@ -24,6 +24,10 @@
   預設 `data/test_set_norm`＋`lut`（色盤反查）。非預設版本的預測快取檔名會加上資料夾名稱
 - `panel.shape`、`crack.shape`（可選）：遮罩轉四邊形的方式，`quad`（DP 頂點，預設）或 `linefit`
   （四邊各擬合直線取交點，補回被圓角切掉的角；§15.65）；非預設值的快取資料夾加上 `_linefit`
+- `module_fill`（可選，module_first）：`{"min_frac": .5, "edge_frac": .2}`——前景中沒被任何框蓋到、大小像一片模組
+  （碰影像邊界的半片下限放寬）且接近矩形的連通區補成 panel 框（`modules.fill_uncovered`，§15.85）
+- `hotspot_shared_spot`（可選）：`{"tol": 6, "same": 4, "only": "false_color"}`——相鄰兩片熱點的最強亮點是同一個
+  （落在暗縫上）時只留亮點較深入的那片（`modules.drop_shared_spots`，docs/11 §2.1 H-e）
 - `module_split`（可選，module_first）：`{"max_contrast": 50, "ratio": 2.5}`——前景對比（p95 − p5）低於門檻的 IR
   （訓練 IR 的 1 分位 47），把面積 ≥ ratio 倍參考模組的合併大框切成網格（§15.71）
 - `panel.blend`（可選，搭配 `shape: linefit`）：`{"EO": .75, "IR_gray": .75, "IR_false_color": 1.0}`——
@@ -233,7 +237,7 @@ def main():
             sub, st = module_first(panels, cracks, sources, keys, gray_of, classifier=rc.get("hotspot_classifier"),
                                    converted=converted,
                                    rgb_of=lambda k: cv2.imread(os.path.join(a.test_dir, k.split("test/", 1)[1])),
-                                   split=rc.get("module_split"))
+                                   split=rc.get("module_split"), fill=rc.get("module_fill"))
             print(f"先框模組、再分類：{st}")
             if rc["panel"].get("crack_shape"):
                 from pvvlm.modules import reshape_labels
@@ -247,6 +251,16 @@ def main():
             from pvvlm.modules import snap_hotspots
 
             snap_hotspots(sub, panels, keys, gray_of, rc["hotspot_snap"].get("min_cover", 0.5))
+        if rc.get("hotspot_shared_spot"):  # 相鄰熱點共用同一亮斑只留一片（docs/11 §2.1 H-e）
+            from pvvlm.modules import drop_shared_spots
+            from pvvlm.postprocess import assign_reasons
+
+            ss = rc["hotspot_shared_spot"]
+            n = drop_shared_spots(sub, keys, lambda k: cv2.imread(os.path.join(a.test_dir, k.split("test/", 1)[1])),
+                                  ss.get("tol", 6.0), ss.get("same", 4.0),
+                                  converted if ss.get("only") == "false_color" else None)
+            assign_reasons(sub, pair_of)
+            print(f"共用亮斑的相鄰熱點退回：{n} 片")
         if rc.get("hotspot_cap"):
             from pvvlm.geometry import iou
             from pvvlm.postprocess import assign_reasons

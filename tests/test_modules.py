@@ -129,3 +129,55 @@ def test_meanz_topk_picks_the_brightest_modules_per_image():
     panels = {IR: [{"label": "solar_panel", "points": m} for m in MODS], EO: []}
     sub = module_first(panels, {}, [], [IR], lambda k: g, classifier={"type": "meanz", "topk": 2, "combine": "replace"})[0]
     assert labels(sub, IR) == ["solar_panel", "hotspot", "solar_panel", "hotspot"]
+
+
+def _grid_image(n_cols=4, n_rows=3, w=40, h=64, gap=4, val=120):
+    """黑底上排成網格的模組（每片頂端兩個重複亮點），回傳 (BGR 影像, 模組四邊形清單)。"""
+    H, W = n_rows * (h + gap) + gap, n_cols * (w + gap) + gap
+    img = np.zeros((H, W, 3), np.uint8)
+    mods = []
+    for r in range(n_rows):
+        for c in range(n_cols):
+            x, y = gap + c * (w + gap), gap + r * (h + gap)
+            img[y:y + h, x:x + w] = val
+            img[y + 4:y + 7, x + 10:x + 13] = 230  # 每片都有的亮點（接線盒）
+            img[y + 4:y + 7, x + 27:x + 30] = 230
+            mods.append([[x, y], [x + w, y], [x + w, y + h], [x, y + h]])
+    return img, mods
+
+
+def test_template_scores_ignores_repeated_spots():
+    from pvvlm.modules import template_scores
+
+    img, mods = _grid_image()
+    x, y = mods[5][0]
+    img[y + 30:y + 35, x + 18:x + 23] = 250  # 只有這片有的亮斑
+    s = template_scores(img, mods)
+    assert int(np.argmax(s)) == 5
+    assert np.sort(s)[-2] < 0.3 * s[5]  # 其他片只有重複亮點，被樣板消掉
+
+
+def test_fill_uncovered_adds_missing_module():
+    from pvvlm.modules import fill_uncovered
+
+    img, mods = _grid_image()
+    kept = mods[:5] + mods[6:]
+    out = fill_uncovered(kept, img)
+    assert len(out) == len(mods)
+    new = np.asarray(out[-1], float)
+    assert np.abs(new.mean(0) - np.asarray(mods[5], float).mean(0)).max() < 2
+    assert len(fill_uncovered(mods, img)) == len(mods)  # 沒漏就不補
+
+
+def test_drop_shared_spots_keeps_deeper_module():
+    from pvvlm.modules import drop_shared_spots
+
+    img, mods = _grid_image(val=100)
+    a, b = mods[1], mods[2]  # 左右相鄰；亮斑在兩片之間的縫上、偏 b 那側
+    xs = a[1][0] + 3
+    img[30:34, xs - 1:xs + 3] = 255
+    sub = {"test/IR/image/x.jpg": [{"label": "hotspot", "points": a}, {"label": "hotspot", "points": b},
+                                   {"label": "hotspot", "points": mods[8]}]}
+    n = drop_shared_spots(sub, list(sub), lambda k: img)
+    labs = [o["label"] for o in sub["test/IR/image/x.jpg"]]
+    assert n == 1 and labs == ["solar_panel", "hotspot", "hotspot"]
