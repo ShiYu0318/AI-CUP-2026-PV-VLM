@@ -51,7 +51,7 @@ JOBS = {
     # 第二階段分類器（GPU1）
     "cls_crack": dict(kind="cls_crack", split="all", backbones=["facebook/dinov2-large", "facebook/dinov2-base"],
                       size=[224, 350], epochs=10, bs=16, lr_bb=1e-5, lr_head=1e-3, pos_rep=3, neg_ratio=3),
-    "cls_hot": dict(kind="cls_hot", split="all", backbones=["facebook/dinov2-large"], size=[126, 210], epochs=6, bs=64,
+    "cls_hot": dict(kind="cls_hot", split="all", backbones=["facebook/dinov2-large"], size=[126, 210], epochs=6, bs=32,
                     lr_bb=2e-5, lr_head=1e-3,
                     ism_url="https://raw.githubusercontent.com/RaptorMaps/InfraredSolarModules/master/2020-02-14_InfraredSolarModules.zip",
                     pos=["Cell", "Cell-Multi", "Hot-Spot", "Hot-Spot-Multi", "Diode", "Diode-Multi", "Cracking"]),
@@ -322,6 +322,7 @@ class Net(torch.nn.Module):
         super().__init__()
         from transformers import AutoModel
         self.bb = AutoModel.from_pretrained(bb)
+        self.bb.gradient_checkpointing_enable()  # 用重算換記憶體：ViT-L 全微調在 T4（14.5GB）上才放得下
         d = self.bb.config.hidden_size
         self.head = torch.nn.Sequential(torch.nn.LayerNorm(2 * d), torch.nn.Dropout(0.2), torch.nn.Linear(2 * d, n_out))
     def forward(self, x):
@@ -332,6 +333,19 @@ def cls_dev():
     return "cuda" if DEV != "cpu" and torch.cuda.is_available() else "cpu"
 
 def fit(bb, n_out, make_epoch_ds, epochs):
+    # OOM 時批次減半重來（最低 8）；成功的批次記在 state，續訓沿用
+    import gc
+    while True:
+        try:
+            return _fit(bb, n_out, make_epoch_ds, epochs)
+        except torch.OutOfMemoryError:
+            if job["bs"] <= 8:
+                raise
+            job["bs"] //= 2; st["bs"] = job["bs"]; save()
+            log(f"OOM → 批次改為 {job['bs']}")
+            gc.collect(); torch.cuda.empty_cache()
+
+def _fit(bb, n_out, make_epoch_ds, epochs):
     # make_epoch_ds(ep) → 這個 epoch 的 Dataset（裂痕每個 epoch 重新抽負樣本）
     dev = cls_dev(); torch.manual_seed(0); np.random.seed(0)
     model = Net(bb, n_out).to(dev)
@@ -467,6 +481,8 @@ if __name__ == "__main__":
     job = json.loads(sys.argv[1]); name = job["name"]; run = job["run_dir"]; os.makedirs(run, exist_ok=True)
     STATE = f"{run}/state.json"
     st = json.load(open(STATE)) if os.path.exists(STATE) else {}
+    if st.get("bs"):
+        job["bs"] = st["bs"]
     json.dump(job, open(f"{run}/job.json", "w"), indent=1)
     DEV = job["device"]
     sys.path.insert(0, job["tools"])
@@ -500,7 +516,8 @@ def run_queue(gpu, queue):
         if time.time() > DEADLINE - min(600, 0.1 * SESSION_HOURS * 3600):
             print(f"[GPU{gpu}] 時間不夠開始 {name}", flush=True); return
         os.makedirs(f"{RUNS}/{name}", exist_ok=True)
-        env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), PYTHONUNBUFFERED="1")
+        env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), PYTHONUNBUFFERED="1",
+                   PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
         logf = open(f"{RUNS}/{name}/log.txt", "a")
         p = subprocess.Popen([sys.executable, f"{WORK}/worker.py", json.dumps(job_spec(name, gpu))],
                              stdout=logf, stderr=subprocess.STDOUT, env=env, cwd=f"{RUNS}/{name}")
