@@ -110,6 +110,7 @@ def main():
     ap.add_argument("--target-ir", type=float, default=184.0, help="訓練集 IR 模組中位邊長（768 輸入上）")
     ap.add_argument("--max-imgsz", type=int, default=3072)
     ap.add_argument("--device", default="mps", help="mps（預設）或 cpu——GPU 正在訓練時改用 cpu（§15.21）")
+    ap.add_argument("--batch", type=int, default=16, help="imgsz 時的批次大小（放大時依面積縮小）；大模型在 16GB GPU 上用 4")
     a = ap.parse_args()
     files = sorted(glob.glob(a.images))
     model = YOLO(a.weights)
@@ -134,7 +135,7 @@ def main():
     jobs = []
     for sz in sorted(set(size_of.values())):
         group = [f for f in files if size_of[f] == sz]
-        bs = max(1, int(16 * (a.imgsz / sz) ** 2))
+        bs = max(1, int(a.batch * (a.imgsz / sz) ** 2))
         jobs += [(group[i:i + bs], sz) for i in range(0, len(group), bs)]
     done = 0
     for batch, sz in jobs:
