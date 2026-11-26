@@ -1,0 +1,71 @@
+{
+ "_說明": "S093 為底；假色熱點的去樣板門檻 65 → 80（S092 被刪那批平均得分 .053，量 65～80 這段），§15.94。 權重放在 cache/weights/（不在 repo），sha256 前 12 碼用來核對。",
+ "mode": "module_first",
+ "panel": {
+  "weights": "cache/weights/kg_yolo_all.pt",
+  "sha256": "9b54021b72d2",
+  "imgsz": 1024,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5,
+  "shape": "linefit",
+  "crack_shape": "quad",
+  "blend": {
+   "EO": 0.75,
+   "IR_gray": 0.75,
+   "IR_false_color": 1.0
+  }
+ },
+ "crack": {
+  "weights": "cache/weights/fold0_3cls_n768_best.pt",
+  "sha256": "02bc8d8f089b",
+  "imgsz": 768,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5
+ },
+ "hotspot": [
+  {
+   "type": "dino",
+   "module_weights": "cache/weights/fold0_n768_ep1.pt",
+   "sha256": "24cafe588cfb",
+   "variant": "yolo_dinoctx_L3",
+   "module_conf": 0.5
+  },
+  {
+   "type": "yolo",
+   "weights": "cache/weights/fold0_3cls_syn2_best.pt",
+   "sha256": "7b2fcb4bc3ea",
+   "imgsz": 768,
+   "conf": 0.7
+  }
+ ],
+ "hotspot_classifier": [
+  {
+   "type": "contrast",
+   "thr": 1.8,
+   "only": "false_color",
+   "combine": "or"
+  },
+  {
+   "type": "dots",
+   "thr": 20,
+   "only": "false_color",
+   "combine": "and"
+  },
+  {
+   "type": "tmpl",
+   "thr": 80,
+   "only": "false_color",
+   "combine": "and"
+  }
+ ],
+ "norm_dir": "data/test_set_lum",
+ "norm_method": "bt601",
+ "module_fill": {
+  "min_frac": 0.5,
+  "edge_frac": 0.2
+ }
+}

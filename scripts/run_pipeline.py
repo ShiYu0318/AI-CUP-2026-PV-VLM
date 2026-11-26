@@ -33,7 +33,8 @@
 - `panel.blend`（可選，搭配 `shape: linefit`）：`{"EO": .75, "IR_gray": .75, "IR_false_color": 1.0}`——
   每個 linefit 四邊形與同一片的 DP 四邊形角點加權平均（權重是 linefit 的比例），依影像類型分開（§15.74）
 - `panel.crack_shape`（可選，module_first）：裂痕模組改用這種四邊形（取該 panel 模型另一種形狀預測中 IoU 最高的框）；
-  linefit 模組集合＋`"crack_shape": "quad"` ＝ 裂痕框與 DP 版逐一相同（§15.66）
+  linefit 模組集合＋`"crack_shape": "quad"` ＝ 裂痕框與 DP 版逐一相同（§15.66）；
+  `panel.crack_weights`（可選）：`{"weights": ..., "sha256": ..., "imgsz": ...}`——裂痕模組的四邊形改取自這個模型（§15.94）
 - `"mode": "module_first"`（可選）：照競賽規則的順序「定位 → 分類 → 根因」——
     1. 定位：panel 模型在每張影像上框到的**所有**物件都當成模組（不管它判成哪一類），類別無關去重
     2. 分類：每片模組只判一次——EO 被裂痕框覆蓋 ≥ 一半 → crack（框蓋到多片取覆蓋比例最高的）；
@@ -242,8 +243,11 @@ def main():
             if rc["panel"].get("crack_shape"):
                 from pvvlm.modules import reshape_labels
 
-                alt, _ = run_build(rc["panel"]["weights"], rc["panel"].get("imgsz", 768), pick(rc["panel"]),
-                                   rc["panel"]["crack_shape"])
+                cw = rc["panel"].get("crack_weights")  # 裂痕模組的四邊形取自另一個模型（§15.94）
+                if cw and cw.get("sha256") and sha12(cw["weights"]) != cw["sha256"]:
+                    raise SystemExit(f"❌ {cw['weights']} 的 sha256 與配方不符")
+                alt, _ = run_build(cw["weights"] if cw else rc["panel"]["weights"],
+                                   (cw or rc["panel"]).get("imgsz", 768), pick(rc["panel"]), rc["panel"]["crack_shape"])
                 print(f"裂痕模組改用 {rc['panel']['crack_shape']} 四邊形：{reshape_labels(sub, alt, ('crack',))} 個")
         else:
             sub = compose(panels, cracks, sources, pair_of)
