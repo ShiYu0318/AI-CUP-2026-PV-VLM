@@ -14,9 +14,9 @@ MD_INTRO = r"""# AI CUP 2026 PV：大模型訓練（Kaggle 2×T4）
 
 | 工作 | 模型 | 資料 | 解析度 | epoch |
 |---|---|---|---:|---:|
-| `yolo_all` | YOLO26x-seg（最大的 YOLO26） | 全部 2092 張 | 1024 | 150 |
-| `rfdetr_all` | RF-DETR-Seg 2XL（DINOv2 骨幹直接微調；OOM 自動退到 XL） | 全部 | 768 | 50 |
-| `yolo_of0`～`yolo_of3` | YOLO26x-seg | 官方 12 組 4 折 | 1024 | 100 |
+| `yolo_all` | YOLO26x-seg（最大的 YOLO26） | 全部 2092 張 | 1024 | 100 |
+| `rfdetr_all` | RF-DETR-Seg 2XL（DINOv2 骨幹直接微調；OOM 自動退到 XL） | 全部 | 768 | 40 |
+| `yolo_of0`～`yolo_of3`（預設不排） | YOLO26x-seg | 官方 12 組 4 折 | 1024 | 100 |
 
 推論：YOLO＝第一輪 1024 ＋ 依模組大小放大（最大 3072，多尺度）；RF-DETR＝整張 ＋ 依模組大小切塊（SAHI 式，只留中心在塊內核心區的物件）。
 四邊形兩種（DP `quad`、直線擬合 `linefit`），與本機 S083／S088 的 panel 混合一致。
@@ -43,15 +43,16 @@ YOLO_HYP = dict(degrees=10.0, perspective=0.0005, flipud=0.5, fliplr=0.5, scale=
                 optimizer="auto", amp=True, cache="ram", workers=2, plots=False, val=True)
 
 JOBS = {
-    "yolo_all":   dict(kind="yolo",   split="all", model="yolo26x-seg.pt", imgsz=1024, epochs=150, batch=[4, 2]),
+    "yolo_all":   dict(kind="yolo",   split="all", model="yolo26x-seg.pt", imgsz=1024, epochs=100, batch=[4, 2]),
     "rfdetr_all": dict(kind="rfdetr", split="all", model=["RFDETRSeg2XLarge", "RFDETRSegXLarge", "RFDETRSegLarge"],
-                       epochs=50, batch=2, accum=8),
+                       epochs=40, batch=2, accum=8),
     **{f"yolo_of{k}": dict(kind="yolo", split=f"of{k}", model="yolo26x-seg.pt", imgsz=1024, epochs=100, batch=[4, 2])
        for k in range(4)},
 }
 # 每張 GPU 一條佇列，依序做；做完的（含上一版輸出裡做完的）自動跳過
-GPU_QUEUES = {0: ["yolo_all", "yolo_of0", "yolo_of2"],
-              1: ["rfdetr_all", "yolo_of1", "yolo_of3"]}
+# 官方 4 折（yolo_of0～3）只用於離線評估與集成；配額有限（每週 30 小時）時不排，需要時加回佇列
+GPU_QUEUES = {0: ["yolo_all"],
+              1: ["rfdetr_all"]}
 
 if SMOKE:  # 本機：最小模型、1 個 epoch、幾張影像
     for j in JOBS.values():
