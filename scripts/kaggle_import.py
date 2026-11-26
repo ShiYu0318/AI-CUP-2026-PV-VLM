@@ -2,7 +2,8 @@
 
     .venv-repro/bin/python scripts/kaggle_import.py <下載解壓後的輸出資料夾（內含 runs/）>
 
-對每個做完推論的工作：
+對每個做完的工作：
+- 分類器（cls_crack、cls_hot）→ cache/kaggle_cls/<工作名>/（權重、官方折 out-of-fold 機率、驗證報告）
 - 權重 → cache/weights/kg_<工作名>.pt（YOLO）或 .pth（RF-DETR）；印出 sha256 前 12 碼給配方用
 - 測試集預測 → cache/pipeline/<sha12>[_<imgsz>]_test_set_lum[_linefit]/pred768.json、pred_ad.json
   （與 run_pipeline.yolo_preds 的快取路徑相同 → 配方的 panel／crack 權重指到這個檔就不會重跑推論）
@@ -48,6 +49,17 @@ def main():
             print(f"{name}：尚未完成推論（{st}）→ 略過")
             continue
         job = json.load(open(os.path.join(d, "job.json"))) if os.path.exists(os.path.join(d, "job.json")) else {}
+        if job.get("kind", "").startswith("cls"):  # 第二階段分類器：權重＋報告整個資料夾搬回
+            dst = os.path.join(DEST, "cache", "kaggle_cls", name)
+            if os.path.exists(dst):
+                shutil.rmtree(dst)
+            shutil.copytree(os.path.join(d, "cls"), dst)
+            json.dump(st, open(os.path.join(dst, "state.json"), "w"), ensure_ascii=False, indent=1)
+            print(f"{name}：分類器 → {os.path.relpath(dst, DEST)}")
+            for k in ("cv_ap", "best_backbone", "report", "ism_val", "ours"):
+                if k in st:
+                    print(f"  {k}: {st[k]}")
+            continue
         wsrc = os.path.join(d, st["weights_rel"])
         ext = os.path.splitext(wsrc)[1]
         wdst = os.path.join(DEST, "cache", "weights", f"kg_{name}{ext}")
