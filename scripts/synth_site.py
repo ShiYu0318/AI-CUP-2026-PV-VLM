@@ -27,7 +27,7 @@ from pvvlm.palette import palettes  # noqa: E402
 TR = "data/train_set/train"
 
 
-def load_bank(per_group=1500, seed=0):
+def load_bank(per_group=1500, seed=0, exclude=()):
     """{群組: [48×80 灰階模組 float32]}：訓練 IR 中標成 solar_panel 的模組。"""
     rng = np.random.default_rng(seed)
     grp = {r["frame_id"]: r["group"] for r in csv.DictReader(open("data/SolarDefectDataset_supplement/train_groups.csv"))}
@@ -37,6 +37,8 @@ def load_bank(per_group=1500, seed=0):
         by.setdefault(grp[i], []).append(i)
     bank = {}
     for g, ids in sorted(by.items()):
+        if g in exclude:
+            continue
         out = []
         for i in rng.permutation(ids):
             img = cv2.imread(f"{TR}/IR/image/{i}.jpg", cv2.IMREAD_GRAYSCALE).astype(np.float32)
@@ -157,9 +159,10 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="cache/synth_site/train.npz")
     ap.add_argument("--preview", type=int, default=6, help="另存幾張合成影像預覽")
+    ap.add_argument("--exclude", default="", help="不放進模組庫的群組，逗號分隔（嚴格驗證：排除有熱點的 G01～G04）")
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
-    bank = load_bank(seed=a.seed)
+    bank = load_bank(seed=a.seed, exclude=tuple(g for g in a.exclude.split(",") if g))
     print("模組庫：", {g: len(v) for g, v in bank.items()}, flush=True)
     X, Y, K, I = [], [], [], []
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
