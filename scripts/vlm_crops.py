@@ -3,7 +3,7 @@
     .venv-repro/bin/python scripts/vlm_crops.py --sub s096 --out cache/kaggle/pv-vlm-crops
 
 每張圖＝候選模組外擴一片模組寬度的鄰域（3×3）、放大到寬約 384 px、中間那片畫綠框。
-- test：該提交每張假色 IR 的候選＝去樣板分數前 25 名 ∪ 目前已判熱點（只推論，不訓練——N15）
+- test：該提交每張假色 IR 的候選＝去樣板分數前 25 名 ∪ 目前已判熱點 ∪ 場地分類器 ≥ .5（只推論，不訓練——N15）
 - train：訓練 IR（灰階 → 每張自動拉伸 → inferno 假色，與測試的假色同一型）的 GT 模組：
   全部熱點（正）＋每張圖去樣板最高的 5 片非熱點（困難負）＋隨機 2 片；零熱點群組抽 150 張同樣取 7 片 → 量 AUC 與跨群組誤報
 輸出 crops/*.jpg ＋ index.json：{id: {"set", "key", "idx", "label"（train 才有）, "group"（train）, "tmpl"}}
@@ -54,6 +54,7 @@ def main():
     ap.add_argument("--sub", default="s096")
     ap.add_argument("--out", default="cache/kaggle/pv-vlm-crops")
     ap.add_argument("--top", type=int, default=25)
+    ap.add_argument("--site", default="cache/weights/site_cls_v1.pt", help="場地分類器權重；空字串＝不加")
     a = ap.parse_args()
     rng = np.random.default_rng(0)
     root = os.path.join(a.out, "vlmdata")
@@ -76,6 +77,11 @@ def main():
         objs = sub[k]
         t = template_scores(bgr, [o["points"] for o in objs])
         cand = set(np.argsort(-t)[:a.top].tolist()) | {j for j, o in enumerate(objs) if o["label"] == "hotspot"}
+        if a.site:  # 場地分類器 ≥ .5 的也要（S100 的加判候選）
+            from pvvlm.sitecls import site_scores
+
+            ss = site_scores(bgr, [o["points"] for o in objs], a.site)
+            cand |= {j for j in range(len(objs)) if ss[j] >= 0.5}
         for j in sorted(cand):
             put(f"te_{os.path.basename(k)[:-4]}_{j}", crop(bgr, objs[j]["points"]),
                 {"set": "test", "key": k, "idx": j, "tmpl": round(float(t[j]), 2), "picked": objs[j]["label"] == "hotspot"})

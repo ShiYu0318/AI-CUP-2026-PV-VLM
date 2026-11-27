@@ -119,6 +119,31 @@ def module_inputs(img, polys, w=48, h=80, min_mods=4):
     return np.stack([Z / scale, (Z - T) / scale], 1).astype(np.float32)
 
 
+def poly_hash(pts):
+    """模組座標的短雜湊（核對快取的分數是不是同一片模組）。"""
+    import hashlib
+    import json
+
+    return hashlib.sha1(json.dumps(np.round(np.asarray(pts, float), 2).tolist()).encode()).hexdigest()[:12]
+
+
+_VLM = {}
+
+
+def vlm_scores(path, key, mods):
+    """VLM 快取（scripts/vlm_judge.py --export）中這張影像每片模組的 P(Yes)；沒有或座標對不上 → None。"""
+    import json
+
+    if path not in _VLM:
+        _VLM[path] = json.load(open(path))
+    d = _VLM[path].get(key, {})
+    out = []
+    for j, m in enumerate(mods):
+        r = d.get(str(j))
+        out.append(r["p"] if r and r["h"] == poly_hash(m) else None)
+    return out
+
+
 def dedup_modules(objs, dedup=0.5):
     """依輸出順序（信心高者優先）類別無關去重：重疊面積 > dedup × 較小者就丟。回傳 (points 清單, 多邊形清單)。"""
     mods, mp = [], []
@@ -220,6 +245,9 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
                 hot = [i in order and scores[i] > 0 for i in range(len(scores))]
             else:
                 hot = [v >= clf["thr"] for v in scores]
+            if clf.get("vlm"):  # VLM 確認關卡：P(Yes) 也要達標（§15.98）
+                vs = vlm_scores(clf["vlm"]["scores"], k, mods)
+                hot = [h and v is not None and v >= clf["vlm"]["thr"] for h, v in zip(hot, vs)]
             det = [lab == "hotspot" for lab in label]
             comb = clf.get("combine", "replace")
             pick = hot if comb == "replace" else ([a and b for a, b in zip(det, hot)] if comb == "and"
