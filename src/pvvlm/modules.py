@@ -104,6 +104,21 @@ def template_scores(img, polys, w=48, h=80, min_mods=4):
     return np.asarray(out)
 
 
+def module_inputs(img, polys, w=48, h=80, min_mods=4):
+    """場地分類器的輸入（§15.97）：每片模組 [2, h, w] float32——
+    0：模組亮度（校正成直式後減中位數、除以同圖模組亮度的穩健尺度）；1：減掉同圖逐像素中位樣板的殘差（同一尺度）。
+    與 `template_scores` 同一套校正與樣板；合成資料與真實影像共用，前處理一致。img：BGR 或灰階。
+    """
+    if not len(polys):
+        return np.zeros((0, 2, h, w), np.float32)
+    lum = img.astype(np.float32) if img.ndim == 2 else img.astype(np.float32).mean(2)
+    S = np.stack([rectify_module(lum, p, w, h) for p in polys])
+    Z = S - np.median(S.reshape(len(S), -1), 1)[:, None, None]
+    T = np.median(Z, 0) if len(S) >= min_mods else np.zeros_like(Z[0])
+    scale = 1.4826 * np.median(np.abs(Z)) + 4.0
+    return np.stack([Z / scale, (Z - T) / scale], 1).astype(np.float32)
+
+
 def dedup_modules(objs, dedup=0.5):
     """依輸出順序（信心高者優先）類別無關去重：重疊面積 > dedup × 較小者就丟。回傳 (points 清單, 多邊形清單)。"""
     mods, mp = [], []
@@ -123,7 +138,7 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
     panels：{key: panel 模型 `build()` 的物件}；cracks：{key: 裂痕模型 `build()` 的物件}；
     sources：[{key: [熱點物件]}, ...]；gray_of(key) → 灰階影像；converted：假色 IR 的檔名集合。
     classifier：`{"type": "contrast"|"dots"|"meanz", "thr": t 或 "topk": k, "only": "false_color"?, "combine": "replace"|"and"|"or"}`；
-        meanz＝模組平均亮度的同圖穩健 z 分數（docs/10 §五 A2 探針）；tmpl＝去樣板殘差（`template_scores`，docs/11 §2.1）；
+        meanz＝模組平均亮度的同圖穩健 z 分數（docs/10 §五 A2 探針）；tmpl＝去樣板殘差（`template_scores`，docs/11 §2.1）；tmpl_floor＝同圖保底（不足 k 片的影像補去樣板排名最高者，§15.97）；
         contrast＝正規化灰階上的 (p99 − 平均) ÷ 同圖中位，dots＝原始影像（rgb_of(key)）上的點狀亮點分數
         （`hotdot.module_scores`，§15.56、§15.69；`shrink` 內縮比例，預設 .12，.2 時貼邊亮點不算——接線盒／反光，§15.79）；也可給清單，依序套用（每一個都以前一個的結果為偵測結果）
     """
@@ -175,19 +190,26 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
             j = max(cand, key=(lambda j: cover[j]) if kind == "crack" else local)
             label[j] = kind
         for clf in (classifier if isinstance(classifier, list) else [classifier] if classifier else []):
-            if ("/IR/" not in k or clf.get("type") not in ("contrast", "dots", "meanz", "tmpl")
+            if ("/IR/" not in k or clf.get("type") not in ("contrast", "dots", "meanz", "tmpl", "tmpl_floor")
                     or (clf.get("only") == "false_color" and os.path.basename(k) not in converted)):
                 continue
             if clf["type"] == "contrast":
                 scores = contrast_scores(gray(), mods)
             elif clf["type"] == "meanz":
                 scores = mean_z_scores(gray(), mods)
-            elif clf["type"] == "tmpl":
+            elif clf["type"] in ("tmpl", "tmpl_floor"):
                 scores = template_scores(rgb_of(k), mods)
             else:
                 from .hotdot import module_scores
 
                 scores = module_scores(rgb_of(k), mods, shrink=clf.get("shrink", 0.12)) if mods else []
+            if clf["type"] == "tmpl_floor":  # 同圖保底：已判熱點不足 k 片的影像，補上未選模組中分數最高者到 k 片（§15.97）
+                det = [lab == "hotspot" for lab in label]
+                need = clf["k"] - sum(det)
+                rest = sorted((i for i in range(len(mods)) if not det[i] and scores[i] >= clf.get("min", 0)),
+                              key=lambda i: -scores[i])[:max(need, 0)]
+                label = ["hotspot" if det[i] or i in rest else lab for i, lab in enumerate(label)]
+                continue
             if clf.get("topk"):  # 每張影像取分數最高的 k 片（且分數 > 0）；"same"＝k 取目前已判熱點的片數（只換選片）
                 kk = label.count("hotspot") if clf["topk"] == "same" else clf["topk"]
                 order = sorted(range(len(scores)), key=lambda i: -scores[i])[:kk]

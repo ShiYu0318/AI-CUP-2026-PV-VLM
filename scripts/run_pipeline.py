@@ -26,6 +26,8 @@
   （四邊各擬合直線取交點，補回被圓角切掉的角；§15.65）；非預設值的快取資料夾加上 `_linefit`
 - `module_fill`（可選，module_first）：`{"min_frac": .5, "edge_frac": .2}`——前景中沒被任何框蓋到、大小像一片模組
   （碰影像邊界的半片下限放寬）且接近矩形的連通區補成 panel 框（`modules.fill_uncovered`，§15.85）
+- `crack_cls`（可選，module_first）：`{"weights": ..., "sha256": ..., "thr": .9, "max_modules": 40}`——第二階段裂痕分類器
+  （`src/pvvlm/crackcls.py`，Kaggle 訓練的 DINOv2-Base）機率 ≥ thr 的 panel 模組加判裂痕，只在模組數 ≤ max_modules 的 EO 影像（§15.96）
 - `hotspot_shared_spot`（可選）：`{"tol": 6, "same": 4, "only": "false_color"}`——相鄰兩片熱點的最強亮點是同一個
   （落在暗縫上）時只留亮點較深入的那片（`modules.drop_shared_spots`，docs/11 §2.1 H-e）
 - `module_split`（可選，module_first）：`{"max_contrast": 50, "ratio": 2.5}`——前景對比（p95 − p5）低於門檻的 IR
@@ -240,6 +242,18 @@ def main():
                                    rgb_of=lambda k: cv2.imread(os.path.join(a.test_dir, k.split("test/", 1)[1])),
                                    split=rc.get("module_split"), fill=rc.get("module_fill"))
             print(f"先框模組、再分類：{st}")
+            if rc.get("crack_cls"):  # 第二階段裂痕分類器：高信心的 panel 模組加判裂痕（§15.96）
+                from pvvlm.crackcls import add_cracks, crack_probs
+                from pvvlm.postprocess import assign_reasons
+
+                cc = rc["crack_cls"]
+                if cc.get("sha256") and sha12(cc["weights"]) != cc["sha256"]:
+                    raise SystemExit(f"❌ {cc['weights']} 的 sha256 與配方不符")
+                probs = crack_probs(sub, keys, lambda k: cv2.imread(os.path.join(a.test_dir, k.split("test/", 1)[1])),
+                                    cc["weights"], cc.get("backbone", "facebook/dinov2-base"))
+                n = add_cracks(sub, probs, cc["thr"], cc.get("max_modules", 40))
+                assign_reasons(sub, pair_of)
+                print(f"裂痕分類器加判：{n} 片")
             if rc["panel"].get("crack_shape"):
                 from pvvlm.modules import reshape_labels
 

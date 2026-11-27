@@ -181,3 +181,19 @@ def test_drop_shared_spots_keeps_deeper_module():
     n = drop_shared_spots(sub, list(sub), lambda k: img)
     labs = [o["label"] for o in sub["test/IR/image/x.jpg"]]
     assert n == 1 and labs == ["solar_panel", "hotspot", "hotspot"]
+
+
+def test_tmpl_floor_tops_up_images_with_few_hotspots():
+    from pvvlm.modules import module_first
+
+    img, mods = _grid_image()
+    for j, (dy, dx) in ((5, (30, 18)), (9, (20, 10))):  # 兩片各有獨有亮斑，5 的較強
+        x, y = mods[j][0]
+        img[y + dy:y + dy + 5, x + dx:x + dx + 5] = 250 if j == 5 else 200
+    key = "test/IR/image/x.jpg"
+    panels = {key: [{"label": "solar_panel", "points": m} for m in mods]}
+    clf = [{"type": "tmpl_floor", "k": 2, "only": "false_color"}]
+    sub, _ = module_first(panels, {}, [{}], [key], lambda k: img.mean(2).astype(np.uint8), classifier=clf,
+                          converted={"x.jpg"}, rgb_of=lambda k: img)
+    labs = [o["label"] for o in sub[key]]
+    assert labs.count("hotspot") == 2 and labs[5] == "hotspot" and labs[9] == "hotspot"
