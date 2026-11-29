@@ -51,6 +51,32 @@ def load_bank(per_group=1500, seed=0, exclude=()):
     return bank
 
 
+def load_hot_bank():
+    """訓練 IR 熱點模組的正殘差：模組（校正 48×80、減自身中位數）減同圖逐像素中位樣板，取正值。"""
+    out = []
+    for p in sorted(glob.glob(f"{TR}/IR/label/*.json")):
+        sh = [s for s in json.load(open(p, encoding="utf-8"))["shapes"] if len(s["points"]) >= 3]
+        if len(sh) < 4 or not any(s["label"] == "hotspot" for s in sh):
+            continue
+        img = cv2.imread(f"{TR}/IR/image/{os.path.basename(p)[:-5]}.jpg", cv2.IMREAD_GRAYSCALE).astype(np.float32)
+        S = np.stack([rectify_module(img, s["points"], 48, 80) for s in sh])
+        Z = S - np.median(S.reshape(len(S), -1), 1)[:, None, None]
+        T = np.median(Z, 0)
+        for s, z in zip(sh, Z):
+            if s["label"] == "hotspot":
+                r = np.clip(z - T, 0, None)
+                if r.max() > 10:
+                    out.append(r / r.max())
+    return out
+
+
+def irregular_blob(w, h, rng):
+    """不規則的大片斑：模糊隨機噪聲取上分位，再平滑邊緣。"""
+    n = cv2.GaussianBlur(rng.random((h, w)).astype(np.float32), (0, 0), rng.uniform(3, 7))
+    m = (n > np.percentile(n, rng.uniform(70, 92))).astype(np.float32)
+    return cv2.GaussianBlur(m, (0, 0), rng.uniform(0.5, 1.5))
+
+
 def cell_rect(w, h, rng, n_cells=1):
     """模組內電池格（6 × 10）上隨機 n 個相鄰電池的矩形（x0, y0, x1, y1）。"""
     cw, ch = w / 6, h / 10
@@ -75,6 +101,8 @@ def gauss(w, h, cx, cy, r):
     return np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * r ** 2))
 
 
+V7 = False  # --v7（§15.110）：貼上訓練集真實熱點的殘差（NSA 式）＋不規則飽和斑
+HOT_BANK = []  # 訓練集熱點模組減同圖樣板後的正殘差（48×80）
 V6 = False  # --v6（§15.109）：佔模組 1/4～1/2、飽和成白的大區塊（S099 漏掉的真熱點）
 V3 = False  # --v3（§15.101）：沿邊拉長的大亮斑（S099 證實場地分類器漏掉這一型真熱點）
 V2 = False  # --v2（§15.99）：測試尺度的模組、第二組重複亮點、垂直梯度、較弱熱點、相機模糊
@@ -116,7 +144,8 @@ def make_image(bank, rng):
                 kind, lab = 0, 0
                 u = rng.random()
                 if u < p_hot:
-                    kind = int(rng.choice([2, 3, 4, 5, 6, 7], p=[0.2, 0.1, 0.2, 0.1, 0.2, 0.2])) if V6 else \
+                    kind = int(rng.choice([2, 3, 4, 5, 6, 8, 9], p=[0.15, 0.1, 0.15, 0.05, 0.15, 0.3, 0.1])) if V7 else \
+                        int(rng.choice([2, 3, 4, 5, 6, 7], p=[0.2, 0.1, 0.2, 0.1, 0.2, 0.2])) if V6 else \
                         int(rng.choice([2, 3, 4, 5, 6], p=[0.25, 0.15, 0.25, 0.1, 0.25])) if V3 else \
                         int(rng.choice([2, 3, 4, 5], p=[0.35, 0.2, 0.3, 0.15]))
                     lab = 1
@@ -133,6 +162,13 @@ def make_image(bank, rng):
                     elif kind == 5:
                         k = int(rng.integers(0, 3))
                         m += rng.uniform(10, 35) * soft_rect(w, h, (k * w / 3, 0, (k + 1) * w / 3, h), 0.8)
+                    elif kind == 8:  # 真實熱點殘差（NSA 式）：隨機翻轉、縮放強度
+                        r = HOT_BANK[rng.integers(len(HOT_BANK))]
+                        if rng.random() < 0.5: r = r[:, ::-1]
+                        if rng.random() < 0.5: r = r[::-1]
+                        m += rng.uniform(40, 160) * cv2.resize(np.ascontiguousarray(r), (w, h), interpolation=cv2.INTER_LINEAR)
+                    elif kind == 9:  # 不規則飽和斑
+                        m += rng.uniform(70, 200) * irregular_blob(w, h, rng)
                     elif kind == 7:  # 大片飽和區塊：沿電池格、佔 1/4～1/2 模組
                         nx, ny = int(rng.integers(2, 5)), int(rng.integers(3, 7))
                         cx0, cy0 = int(rng.integers(0, 6 - min(nx, 6) + 1)), int(rng.integers(0, 10 - ny + 1))
@@ -189,12 +225,16 @@ def main():
     ap.add_argument("--out", default="cache/synth_site/train.npz")
     ap.add_argument("--preview", type=int, default=6, help="另存幾張合成影像預覽")
     ap.add_argument("--v2", action="store_true", help="第二版合成（§15.99）")
+    ap.add_argument("--v7", action="store_true", help="貼上真實熱點殘差＋不規則飽和斑（§15.110）")
     ap.add_argument("--v6", action="store_true", help="加入大片飽和區塊（§15.109；需搭配 --v3）")
     ap.add_argument("--v3", action="store_true", help="加入沿邊拉長的大亮斑（§15.101）")
     ap.add_argument("--exclude", default="", help="不放進模組庫的群組，逗號分隔（嚴格驗證：排除有熱點的 G01～G04）")
     a = ap.parse_args()
-    global V2, V3, V6
-    V2, V3, V6 = a.v2, a.v3, a.v6
+    global V2, V3, V6, V7, HOT_BANK
+    V2, V3, V6, V7 = a.v2, a.v3, a.v6, a.v7
+    if V7:
+        HOT_BANK = load_hot_bank()
+        print("真實熱點殘差庫：", len(HOT_BANK), flush=True)
     rng = np.random.default_rng(a.seed)
     bank = load_bank(seed=a.seed, exclude=tuple(g for g in a.exclude.split(",") if g))
     print("模組庫：", {g: len(v) for g, v in bank.items()}, flush=True)
