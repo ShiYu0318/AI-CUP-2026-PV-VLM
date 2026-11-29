@@ -63,8 +63,9 @@ def load(weights, device="cpu"):
     return _MODELS[key]
 
 
-def site_scores(img, polys, weights, device="cpu"):
-    """每片模組的熱點機率（sigmoid）。img：BGR 或灰階。"""
+def site_scores(img, polys, weights, device="cpu", tta=False):
+    """每片模組的熱點機率（sigmoid）。img：BGR 或灰階。
+    tta：左右、上下翻轉共 4 個版本取平均（真實訓練 IR 合併 AP：v1 .878 → .907、v4 .865 → .913，§15.104）。"""
     import torch
 
     from .modules import module_inputs
@@ -73,5 +74,7 @@ def site_scores(img, polys, weights, device="cpu"):
         return np.zeros(0)
     m = load(weights, device)
     x = module_inputs(img, polys)
+    x = torch.as_tensor(x, dtype=torch.float32, device=device)
+    views = (x, x.flip(3), x.flip(2), x.flip(2).flip(3)) if tta else (x,)
     with torch.no_grad():
-        return torch.sigmoid(m(torch.as_tensor(x, dtype=torch.float32, device=device))).cpu().numpy().astype(float)
+        return np.mean([torch.sigmoid(m(v)).cpu().numpy() for v in views], 0).astype(float)
