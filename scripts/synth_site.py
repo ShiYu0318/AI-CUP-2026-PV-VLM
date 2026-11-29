@@ -75,6 +75,7 @@ def gauss(w, h, cx, cy, r):
     return np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * r ** 2))
 
 
+V6 = False  # --v6（§15.109）：佔模組 1/4～1/2、飽和成白的大區塊（S099 漏掉的真熱點）
 V3 = False  # --v3（§15.101）：沿邊拉長的大亮斑（S099 證實場地分類器漏掉這一型真熱點）
 V2 = False  # --v2（§15.99）：測試尺度的模組、第二組重複亮點、垂直梯度、較弱熱點、相機模糊
 
@@ -115,7 +116,8 @@ def make_image(bank, rng):
                 kind, lab = 0, 0
                 u = rng.random()
                 if u < p_hot:
-                    kind = int(rng.choice([2, 3, 4, 5, 6], p=[0.25, 0.15, 0.25, 0.1, 0.25])) if V3 else \
+                    kind = int(rng.choice([2, 3, 4, 5, 6, 7], p=[0.2, 0.1, 0.2, 0.1, 0.2, 0.2])) if V6 else \
+                        int(rng.choice([2, 3, 4, 5, 6], p=[0.25, 0.15, 0.25, 0.1, 0.25])) if V3 else \
                         int(rng.choice([2, 3, 4, 5], p=[0.35, 0.2, 0.3, 0.15]))
                     lab = 1
                     if kind == 2:
@@ -131,6 +133,11 @@ def make_image(bank, rng):
                     elif kind == 5:
                         k = int(rng.integers(0, 3))
                         m += rng.uniform(10, 35) * soft_rect(w, h, (k * w / 3, 0, (k + 1) * w / 3, h), 0.8)
+                    elif kind == 7:  # 大片飽和區塊：沿電池格、佔 1/4～1/2 模組
+                        nx, ny = int(rng.integers(2, 5)), int(rng.integers(3, 7))
+                        cx0, cy0 = int(rng.integers(0, 6 - min(nx, 6) + 1)), int(rng.integers(0, 10 - ny + 1))
+                        rect = (cx0 * w / 6, cy0 * h / 10, (cx0 + min(nx, 6)) * w / 6, (cy0 + ny) * h / 10)
+                        m += rng.uniform(80, 200) * soft_rect(w, h, rect, rng.uniform(0.3, 1.2))
                     else:  # kind 6：沿某一條邊拉長的大亮斑，中心在邊上（一半落在模組外）
                         side = int(rng.integers(0, 4))
                         L, S_ = rng.uniform(2.0, 5.0), rng.uniform(0.9, 1.8)
@@ -182,11 +189,12 @@ def main():
     ap.add_argument("--out", default="cache/synth_site/train.npz")
     ap.add_argument("--preview", type=int, default=6, help="另存幾張合成影像預覽")
     ap.add_argument("--v2", action="store_true", help="第二版合成（§15.99）")
+    ap.add_argument("--v6", action="store_true", help="加入大片飽和區塊（§15.109；需搭配 --v3）")
     ap.add_argument("--v3", action="store_true", help="加入沿邊拉長的大亮斑（§15.101）")
     ap.add_argument("--exclude", default="", help="不放進模組庫的群組，逗號分隔（嚴格驗證：排除有熱點的 G01～G04）")
     a = ap.parse_args()
-    global V2, V3
-    V2, V3 = a.v2, a.v3
+    global V2, V3, V6
+    V2, V3, V6 = a.v2, a.v3, a.v6
     rng = np.random.default_rng(a.seed)
     bank = load_bank(seed=a.seed, exclude=tuple(g for g in a.exclude.split(",") if g))
     print("模組庫：", {g: len(v) for g, v in bank.items()}, flush=True)
