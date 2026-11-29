@@ -54,10 +54,10 @@ def predict(model, x, dev, bs=1024):
 
 def train(a):
     dev = "mps" if torch.backends.mps.is_available() else "cpu"
-    torch.manual_seed(0)
-    np.random.seed(0)
+    torch.manual_seed(a.seed)
+    np.random.seed(a.seed)
     xs, ys = [], []
-    rng = np.random.default_rng(0)
+    rng = np.random.default_rng(a.seed)
     for path in a.data.split(","):  # 可給多份合成資料（逗號分隔），各抽 --frac
         d = np.load(path)
         idx = np.sort(rng.choice(len(d["y"]), int(len(d["y"]) * a.frac), replace=False)) if a.frac < 1 else slice(None)
@@ -145,6 +145,7 @@ def main():
     ap.add_argument("--epochs", type=int, default=6)
     ap.add_argument("--bs", type=int, default=256)
     ap.add_argument("--width", type=int, default=32, help="網路寬度（v4 用 48）")
+    ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--frac", type=float, default=1.0, help="每份資料抽樣比例（多份合併時省記憶體）")
     a = ap.parse_args()
     train(a) if a.cmd == "train" else real_eval(a)
