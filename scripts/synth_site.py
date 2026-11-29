@@ -75,10 +75,13 @@ def gauss(w, h, cx, cy, r):
     return np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * r ** 2))
 
 
+V2 = False  # --v2（§15.99）：測試尺度的模組、第二組重複亮點、垂直梯度、較弱熱點、相機模糊
+
+
 def make_image(bank, rng):
     g = list(bank)[rng.integers(len(bank))]
     mods = bank[g]
-    w = int(rng.integers(28, 61))
+    w = int(rng.integers(30, 46)) if V2 and rng.random() < 0.6 else int(rng.integers(28, 61))
     h = int(round(w * rng.uniform(1.55, 1.75)))
     rows, tables, per_t = int(rng.integers(3, 9)), int(rng.integers(1, 5)), int(rng.integers(2, 6))
     gap, seam = int(rng.integers(6, 30)), int(rng.integers(1, 3))
@@ -91,18 +94,21 @@ def make_image(bank, rng):
     if rng.random() < 0.85:
         for _ in range(rng.integers(1, 4)):
             jb.append((rng.uniform(0.2, 0.8), rng.uniform(0.03, 0.15), rng.uniform(0.8, 2.0)))
+        if V2 and rng.random() < 0.4:  # 第二組重複亮點（模組底部的固定件）
+            jb.append((rng.uniform(0.2, 0.8), rng.uniform(0.85, 0.97), rng.uniform(0.6, 1.5)))
         jb_amp = rng.uniform(15, 80)
     boxes, labels, kinds = [], [], []
     p_hot = rng.uniform(0.0, 0.12)
     for t in range(tables):
         grad = rng.uniform(-35, 35)  # 桌台左右溫度梯度
+        vgrad = rng.uniform(-25, 25) if V2 else 0.0  # 上下溫度梯度
         for c in range(per_t):
             for r in range(rows):
                 x = gap + t * (per_t * (w + seam) + gap) + c * (w + seam)
                 y = gap + r * (h + seam)
                 m = cv2.resize(mods[rng.integers(len(mods))], (w, h), interpolation=cv2.INTER_AREA)
                 m = (m - np.median(m)) * rng.uniform(0.6, 1.4) + base + grad * (c / max(per_t - 1, 1) - 0.5) \
-                    + rng.normal(0, 4)
+                    + vgrad * (r / max(rows - 1, 1) - 0.5) + rng.normal(0, 4)
                 for fx, fy, rr in jb:
                     m += jb_amp * gauss(w, h, fx * w, fy * h, rr * w / 40)
                 kind, lab = 0, 0
@@ -111,7 +117,7 @@ def make_image(bank, rng):
                     kind = int(rng.choice([2, 3, 4, 5], p=[0.35, 0.2, 0.3, 0.15]))
                     lab = 1
                     if kind == 2:
-                        m += rng.uniform(25, 110) * soft_rect(w, h, cell_rect(w, h, rng, 1), rng.uniform(0, 0.8))
+                        m += rng.uniform(15 if V2 else 25, 110) * soft_rect(w, h, cell_rect(w, h, rng, 1), rng.uniform(0, 0.8))
                     elif kind == 3:
                         m += rng.uniform(20, 80) * soft_rect(w, h, cell_rect(w, h, rng, int(rng.integers(2, 5))),
                                                              rng.uniform(0, 1.0))
@@ -147,6 +153,9 @@ def make_image(bank, rng):
     names = sorted(palettes())
     bgr = palettes()[names[rng.integers(len(names))]][g8][..., ::-1].astype(np.uint8)
     bgr[~fg] = 0
+    if V2 and rng.random() < 0.6:  # 相機模糊
+        bgr = cv2.GaussianBlur(bgr, (0, 0), rng.uniform(0.3, 0.9))
+        bgr[~fg] = 0
     ok, enc = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(85, 96))])
     bgr = cv2.imdecode(enc, cv2.IMREAD_COLOR)
     jit = [b + rng.normal(0, 1.5, b.shape).astype(np.float32) for b in boxes]
@@ -159,8 +168,11 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="cache/synth_site/train.npz")
     ap.add_argument("--preview", type=int, default=6, help="另存幾張合成影像預覽")
+    ap.add_argument("--v2", action="store_true", help="第二版合成（§15.99）")
     ap.add_argument("--exclude", default="", help="不放進模組庫的群組，逗號分隔（嚴格驗證：排除有熱點的 G01～G04）")
     a = ap.parse_args()
+    global V2
+    V2 = a.v2
     rng = np.random.default_rng(a.seed)
     bank = load_bank(seed=a.seed, exclude=tuple(g for g in a.exclude.split(",") if g))
     print("模組庫：", {g: len(v) for g, v in bank.items()}, flush=True)
