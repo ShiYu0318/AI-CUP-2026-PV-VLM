@@ -101,6 +101,7 @@ def gauss(w, h, cx, cy, r):
     return np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * r ** 2))
 
 
+V8 = False  # --v8（§15.112）：真實熱點殘差佔 50%，貼上時加平移、局部裁切、尺度變化
 V7 = False  # --v7（§15.110）：貼上訓練集真實熱點的殘差（NSA 式）＋不規則飽和斑
 HOT_BANK = []  # 訓練集熱點模組減同圖樣板後的正殘差（48×80）
 V6 = False  # --v6（§15.109）：佔模組 1/4～1/2、飽和成白的大區塊（S099 漏掉的真熱點）
@@ -144,7 +145,8 @@ def make_image(bank, rng):
                 kind, lab = 0, 0
                 u = rng.random()
                 if u < p_hot:
-                    kind = int(rng.choice([2, 3, 4, 5, 6, 8, 9], p=[0.15, 0.1, 0.15, 0.05, 0.15, 0.3, 0.1])) if V7 else \
+                    kind = int(rng.choice([2, 3, 4, 5, 6, 8, 9], p=[0.1, 0.05, 0.1, 0.05, 0.1, 0.5, 0.1])) if V8 else \
+                        int(rng.choice([2, 3, 4, 5, 6, 8, 9], p=[0.15, 0.1, 0.15, 0.05, 0.15, 0.3, 0.1])) if V7 else \
                         int(rng.choice([2, 3, 4, 5, 6, 7], p=[0.2, 0.1, 0.2, 0.1, 0.2, 0.2])) if V6 else \
                         int(rng.choice([2, 3, 4, 5, 6], p=[0.25, 0.15, 0.25, 0.1, 0.25])) if V3 else \
                         int(rng.choice([2, 3, 4, 5], p=[0.35, 0.2, 0.3, 0.15]))
@@ -166,7 +168,16 @@ def make_image(bank, rng):
                         r = HOT_BANK[rng.integers(len(HOT_BANK))]
                         if rng.random() < 0.5: r = r[:, ::-1]
                         if rng.random() < 0.5: r = r[::-1]
-                        m += rng.uniform(40, 160) * cv2.resize(np.ascontiguousarray(r), (w, h), interpolation=cv2.INTER_LINEAR)
+                        r = cv2.resize(np.ascontiguousarray(r), (w, h), interpolation=cv2.INTER_LINEAR)
+                        if V8:  # 尺度 0.7～1.3、平移、局部裁切
+                            sc = rng.uniform(0.7, 1.3)
+                            M = np.float32([[sc, 0, (1 - sc) * w / 2 + rng.normal(0, w * 0.15)],
+                                            [0, sc, (1 - sc) * h / 2 + rng.normal(0, h * 0.15)]])
+                            r = cv2.warpAffine(r, M, (w, h))
+                            if rng.random() < 0.3:
+                                yy, xx = np.mgrid[0:h, 0:w]
+                                r = r * ((xx > rng.uniform(0, w)) if rng.random() < 0.5 else (yy > rng.uniform(0, h)))
+                        m += rng.uniform(40, 160) * r
                     elif kind == 9:  # 不規則飽和斑
                         m += rng.uniform(70, 200) * irregular_blob(w, h, rng)
                     elif kind == 7:  # 大片飽和區塊：沿電池格、佔 1/4～1/2 模組
@@ -225,13 +236,14 @@ def main():
     ap.add_argument("--out", default="cache/synth_site/train.npz")
     ap.add_argument("--preview", type=int, default=6, help="另存幾張合成影像預覽")
     ap.add_argument("--v2", action="store_true", help="第二版合成（§15.99）")
+    ap.add_argument("--v8", action="store_true", help="真實熱點殘差 50%＋平移裁切尺度（§15.112；需搭配 --v7）")
     ap.add_argument("--v7", action="store_true", help="貼上真實熱點殘差＋不規則飽和斑（§15.110）")
     ap.add_argument("--v6", action="store_true", help="加入大片飽和區塊（§15.109；需搭配 --v3）")
     ap.add_argument("--v3", action="store_true", help="加入沿邊拉長的大亮斑（§15.101）")
     ap.add_argument("--exclude", default="", help="不放進模組庫的群組，逗號分隔（嚴格驗證：排除有熱點的 G01～G04）")
     a = ap.parse_args()
-    global V2, V3, V6, V7, HOT_BANK
-    V2, V3, V6, V7 = a.v2, a.v3, a.v6, a.v7
+    global V2, V3, V6, V7, V8, HOT_BANK
+    V2, V3, V6, V7, V8 = a.v2, a.v3, a.v6, a.v7, a.v8
     if V7:
         HOT_BANK = load_hot_bank()
         print("真實熱點殘差庫：", len(HOT_BANK), flush=True)
