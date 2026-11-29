@@ -36,6 +36,8 @@
   （訓練 IR 的 1 分位 47），把面積 ≥ ratio 倍參考模組的合併大框切成網格（§15.71）
 - `panel.blend`（可選，搭配 `shape: linefit`）：`{"EO": .75, "IR_gray": .75, "IR_false_color": 1.0}`——
   每個 linefit 四邊形與同一片的 DP 四邊形角點加權平均（權重是 linefit 的比例），依影像類型分開（§15.74）
+- `panel.ensemble`（可選）：`{"weights": ..., "sha256": ..., "imgsz": ..., "alpha": .5}`——另一個 panel 模型
+  （同樣的 linefit／DP 混合）與主模型的框角點加權平均：alpha × 主模型 ＋ (1 − alpha) × 另一個（IoU < .7 不動，§15.107）
 - `panel.crack_shape`（可選，module_first）：裂痕模組改用這種四邊形（取該 panel 模型另一種形狀預測中 IoU 最高的框）；
   linefit 模組集合＋`"crack_shape": "quad"` ＝ 裂痕框與 DP 版逐一相同（§15.66）；
   `panel.crack_weights`（可選）：`{"weights": ..., "sha256": ..., "imgsz": ...}`——裂痕模組的四邊形改取自這個模型（§15.94）
@@ -191,17 +193,32 @@ def main():
             if w and part.get("sha256") and sha12(w) != part["sha256"]:
                 sys.exit(f"{w} 的 sha256 {sha12(w)} 與配方記錄的 {part['sha256']} 不符")
         pick = lambda p: {k: p.get(k, v) for k, v in DEFAULTS.items()}  # noqa: E731
-        panels, _ = run_build(rc["panel"]["weights"], rc["panel"].get("imgsz", 768), pick(rc["panel"]),
-                              rc["panel"].get("shape", "quad"))
-        if rc["panel"].get("blend"):  # linefit 與 DP 四邊形角點加權平均（§15.74）
+        conv0 = set(json.load(open(os.path.join(a.norm_dir, "normalize_manifest.json")))["converted"])
+
+        def build_panels(weights, imgsz):
+            """panel 模型 → 每張影像的物件；有 `panel.blend` 時 linefit 與 DP 角點加權平均（§15.74）。"""
             from pvvlm.modules import blend_quads
 
-            bl = rc["panel"]["blend"]
-            conv0 = set(json.load(open(os.path.join(a.norm_dir, "normalize_manifest.json")))["converted"])
-            alt, _ = run_build(rc["panel"]["weights"], rc["panel"].get("imgsz", 768), pick(rc["panel"]), "quad")
+            pans, _ = run_build(weights, imgsz, pick(rc["panel"]), rc["panel"].get("shape", "quad"))
+            if rc["panel"].get("blend"):
+                bl = rc["panel"]["blend"]
+                alt, _ = run_build(weights, imgsz, pick(rc["panel"]), "quad")
+                for k in keys:
+                    kind = "EO" if modality_of(k) == "EO" else ("IR_false_color" if os.path.basename(k) in conv0 else "IR_gray")
+                    pts = blend_quads([o["points"] for o in pans[k]], [o["points"] for o in alt[k]], bl.get(kind, 1.0))
+                    pans[k] = [dict(o, points=q) for o, q in zip(pans[k], pts)]
+            return pans
+
+        panels = build_panels(rc["panel"]["weights"], rc["panel"].get("imgsz", 768))
+        if rc["panel"].get("ensemble"):  # 另一個 panel 模型的框，角點加權平均（§15.107）
+            from pvvlm.modules import blend_quads
+
+            pe = rc["panel"]["ensemble"]
+            if pe.get("sha256") and sha12(pe["weights"]) != pe["sha256"]:
+                sys.exit(f"{pe['weights']} 的 sha256 與配方不符")
+            other = build_panels(pe["weights"], pe.get("imgsz", 768))
             for k in keys:
-                kind = "EO" if modality_of(k) == "EO" else ("IR_false_color" if os.path.basename(k) in conv0 else "IR_gray")
-                pts = blend_quads([o["points"] for o in panels[k]], [o["points"] for o in alt[k]], bl.get(kind, 1.0))
+                pts = blend_quads([o["points"] for o in panels[k]], [o["points"] for o in other[k]], pe["alpha"])
                 panels[k] = [dict(o, points=q) for o, q in zip(panels[k], pts)]
         cracks, _ = run_build(rc["crack"]["weights"], rc["crack"].get("imgsz", 768), pick(rc["crack"]),
                               rc["crack"].get("shape", "quad"))
