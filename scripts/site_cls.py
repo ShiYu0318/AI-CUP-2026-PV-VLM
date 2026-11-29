@@ -66,6 +66,7 @@ def train(a):
     print(f"訓練資料 {len(y)} 片、正樣本 {y.mean():.3f}", flush=True)
     v = np.load(a.val)
     model = SiteNet(a.width).to(dev)
+    model.mix.on = a.mixstyle
     opt = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-4)
     steps = a.epochs * (len(x) // a.bs)
     sch = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=steps + 1, pct_start=0.1)
@@ -146,6 +147,7 @@ def main():
     ap.add_argument("--bs", type=int, default=256)
     ap.add_argument("--width", type=int, default=32, help="網路寬度（v4 用 48）")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--mixstyle", action="store_true", help="訓練時開 MixStyle（§15.113）")
     ap.add_argument("--frac", type=float, default=1.0, help="每份資料抽樣比例（多份合併時省記憶體）")
     a = ap.parse_args()
     train(a) if a.cmd == "train" else real_eval(a)

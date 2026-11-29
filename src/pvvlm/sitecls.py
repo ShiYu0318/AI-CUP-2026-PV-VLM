@@ -29,6 +29,26 @@ def _net_cls():
         def forward(self, x):
             return F.relu(self.b2(self.c2(F.relu(self.b1(self.c1(x))))) + self.sk(x))
 
+    class MixStyle(nn.Module):
+        """訓練時隨機混合同一批樣本的通道平均與標準差（Zhou 等 2021）；推論時不作用。"""
+
+        def __init__(self, p=0.5, alpha=0.1):
+            super().__init__()
+            self.p, self.alpha, self.on = p, alpha, False
+
+        def forward(self, x):
+            import torch
+
+            if not (self.training and self.on) or torch.rand(1).item() > self.p:
+                return x
+            b = x.size(0)
+            mu = x.mean((2, 3), keepdim=True)
+            sig = (x.var((2, 3), keepdim=True) + 1e-6).sqrt()
+            xn = (x - mu) / sig
+            lam = torch.distributions.Beta(self.alpha, self.alpha).sample((b, 1, 1, 1)).to(x.device)
+            perm = torch.randperm(b, device=x.device)
+            return xn * (lam * sig + (1 - lam) * sig[perm]) + (lam * mu + (1 - lam) * mu[perm])
+
     class SiteNet(nn.Module):
         def __init__(self, w=32):
             super().__init__()
@@ -37,10 +57,15 @@ def _net_cls():
             self._torch = torch
             self.stem = nn.Sequential(nn.Conv2d(2, w, 3, 1, 1, bias=False), nn.BatchNorm2d(w), nn.ReLU())
             self.body = nn.Sequential(Block(w, w, 1), Block(w, 2 * w, 2), Block(2 * w, 4 * w, 2), Block(4 * w, 8 * w, 2))
+            self.mix = MixStyle()  # 沒有參數：權重檔格式不變（v9 起訓練時開啟，§15.113）
             self.head = nn.Linear(16 * w, 1)  # 全域平均 ‖ 全域最大（局部亮斑靠 max）
 
         def forward(self, x):
-            h = self.body(self.stem(x))
+            h = self.stem(x)
+            for i, blk in enumerate(self.body):
+                h = blk(h)
+                if i < 2:
+                    h = self.mix(h)
             return self.head(self._torch.cat([h.mean((2, 3)), h.amax((2, 3))], 1)).squeeze(1)
 
     return SiteNet
