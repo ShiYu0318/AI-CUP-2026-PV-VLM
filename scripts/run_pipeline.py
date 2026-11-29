@@ -24,6 +24,8 @@
   預設 `data/test_set_norm`＋`lut`（色盤反查）。非預設版本的預測快取檔名會加上資料夾名稱
 - `panel.shape`、`crack.shape`（可選）：遮罩轉四邊形的方式，`quad`（DP 頂點，預設）或 `linefit`
   （四邊各擬合直線取交點，補回被圓角切掉的角；§15.65）；非預設值的快取資料夾加上 `_linefit`
+- `gray_hot_drop_reasons`（可選）：`["H2"]`——灰階 IR 中成因是這些類別的熱點退回 solar_panel
+  （S030：灰階熱點每片平均得分約 .10；H3／H1 只出現在灰階，要留著保住成因覆蓋，§15.102）
 - `module_fill`（可選，module_first）：`{"min_frac": .5, "edge_frac": .2}`——前景中沒被任何框蓋到、大小像一片模組
   （碰影像邊界的半片下限放寬）且接近矩形的連通區補成 panel 框（`modules.fill_uncovered`，§15.85）
 - `crack_cls`（可選，module_first）：`{"weights": ..., "sha256": ..., "thr": .9, "max_modules": 40}`——第二階段裂痕分類器
@@ -279,6 +281,20 @@ def main():
                                   converted if ss.get("only") == "false_color" else None)
             assign_reasons(sub, pair_of)
             print(f"共用亮斑的相鄰熱點退回：{n} 片")
+        if rc.get("gray_hot_drop_reasons"):  # 灰階 IR 中指定成因類別的熱點退回 solar_panel（§15.102）
+            from pvvlm.postprocess import SENT, assign_reasons
+
+            want = {SENT[g] for g in rc["gray_hot_drop_reasons"]}
+            n = 0
+            for k in keys:
+                if "/IR/" in k and os.path.basename(k) not in converted:
+                    for o in sub[k]:
+                        if o["label"] == "hotspot" and o.get("reason") in want:
+                            o["label"] = "solar_panel"
+                            o.pop("reason", None)
+                            n += 1
+            assign_reasons(sub, pair_of)
+            print(f"灰階熱點退回（成因 {rc['gray_hot_drop_reasons']}）：{n} 片")
         if rc.get("hotspot_cap"):
             from pvvlm.geometry import iou
             from pvvlm.postprocess import assign_reasons
