@@ -55,8 +55,9 @@ def load(weights, device="cpu"):
 
     key = (weights, device)
     if key not in _MODELS:
-        m = SiteNet().to(device)
-        m.load_state_dict(torch.load(weights, map_location=device))
+        sd = torch.load(weights, map_location=device)
+        m = SiteNet(int(sd["stem.0.weight"].shape[0])).to(device)  # 寬度由權重推回（v4 起可調，§15.103）
+        m.load_state_dict(sd)
         m.eval()
         _MODELS[key] = m
     return _MODELS[key]

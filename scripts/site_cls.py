@@ -56,10 +56,16 @@ def train(a):
     dev = "mps" if torch.backends.mps.is_available() else "cpu"
     torch.manual_seed(0)
     np.random.seed(0)
-    d = np.load(a.data)
-    x, y = d["x"], d["y"].astype(np.float32)
+    xs, ys = [], []
+    rng = np.random.default_rng(0)
+    for path in a.data.split(","):  # 可給多份合成資料（逗號分隔），各抽 --frac
+        d = np.load(path)
+        idx = np.sort(rng.choice(len(d["y"]), int(len(d["y"]) * a.frac), replace=False)) if a.frac < 1 else slice(None)
+        xs.append(d["x"][idx]); ys.append(d["y"][idx].astype(np.float32))
+    x, y = np.concatenate(xs), np.concatenate(ys)
+    print(f"訓練資料 {len(y)} 片、正樣本 {y.mean():.3f}", flush=True)
     v = np.load(a.val)
-    model = SiteNet().to(dev)
+    model = SiteNet(a.width).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-4)
     steps = a.epochs * (len(x) // a.bs)
     sch = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=steps + 1, pct_start=0.1)
@@ -93,8 +99,9 @@ def real_eval(a):
     from pvvlm.modules import module_inputs, template_scores
 
     dev = "mps" if torch.backends.mps.is_available() else "cpu"
-    model = SiteNet().to(dev)
-    model.load_state_dict(torch.load(a.weights, map_location=dev))
+    sd = torch.load(a.weights, map_location=dev)
+    model = SiteNet(int(sd["stem.0.weight"].shape[0])).to(dev)
+    model.load_state_dict(sd)
     grp = {r["frame_id"]: r["group"] for r in csv.DictReader(open("data/SolarDefectDataset_supplement/train_groups.csv"))}
     rows = []
     for p in sorted(glob.glob("data/train_set/train/IR/label/*.json")):
@@ -137,6 +144,8 @@ def main():
     ap.add_argument("--weights", default="cache/weights/site_cls_v1.pt")
     ap.add_argument("--epochs", type=int, default=6)
     ap.add_argument("--bs", type=int, default=256)
+    ap.add_argument("--width", type=int, default=32, help="網路寬度（v4 用 48）")
+    ap.add_argument("--frac", type=float, default=1.0, help="每份資料抽樣比例（多份合併時省記憶體）")
     a = ap.parse_args()
     train(a) if a.cmd == "train" else real_eval(a)
 
