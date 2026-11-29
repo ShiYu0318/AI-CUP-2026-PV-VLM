@@ -75,6 +75,7 @@ def gauss(w, h, cx, cy, r):
     return np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * r ** 2))
 
 
+V3 = False  # --v3（§15.101）：沿邊拉長的大亮斑（S099 證實場地分類器漏掉這一型真熱點）
 V2 = False  # --v2（§15.99）：測試尺度的模組、第二組重複亮點、垂直梯度、較弱熱點、相機模糊
 
 
@@ -114,7 +115,8 @@ def make_image(bank, rng):
                 kind, lab = 0, 0
                 u = rng.random()
                 if u < p_hot:
-                    kind = int(rng.choice([2, 3, 4, 5], p=[0.35, 0.2, 0.3, 0.15]))
+                    kind = int(rng.choice([2, 3, 4, 5, 6], p=[0.25, 0.15, 0.25, 0.1, 0.25])) if V3 else \
+                        int(rng.choice([2, 3, 4, 5], p=[0.35, 0.2, 0.3, 0.15]))
                     lab = 1
                     if kind == 2:
                         m += rng.uniform(15 if V2 else 25, 110) * soft_rect(w, h, cell_rect(w, h, rng, 1), rng.uniform(0, 0.8))
@@ -126,9 +128,20 @@ def make_image(bank, rng):
                         cx = rng.uniform(0.02, 0.15) * w if edge and rng.random() < 0.5 else rng.uniform(0.1, 0.9) * w
                         cy = rng.uniform(0.02, 0.15) * h if edge else rng.uniform(0.1, 0.9) * h
                         m += rng.uniform(40, 160) * gauss(w, h, cx, cy, rng.uniform(0.8, 2.5))
-                    else:
+                    elif kind == 5:
                         k = int(rng.integers(0, 3))
                         m += rng.uniform(10, 35) * soft_rect(w, h, (k * w / 3, 0, (k + 1) * w / 3, h), 0.8)
+                    else:  # kind 6：沿某一條邊拉長的大亮斑，中心在邊上（一半落在模組外）
+                        side = int(rng.integers(0, 4))
+                        L, S_ = rng.uniform(2.0, 5.0), rng.uniform(0.9, 1.8)
+                        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+                        if side in (0, 1):  # 左、右邊：沿 y 拉長
+                            cx = (0 if side == 0 else w - 1) + rng.normal(0, 0.8); cy = rng.uniform(0.1, 0.9) * h
+                            blob = np.exp(-((xx - cx) ** 2 / (2 * S_ ** 2) + (yy - cy) ** 2 / (2 * (S_ * L) ** 2)))
+                        else:  # 上、下邊：沿 x 拉長
+                            cy = (0 if side == 2 else h - 1) + rng.normal(0, 0.8); cx = rng.uniform(0.1, 0.9) * w
+                            blob = np.exp(-((yy - cy) ** 2 / (2 * S_ ** 2) + (xx - cx) ** 2 / (2 * (S_ * L) ** 2)))
+                        m += rng.uniform(60, 180) * blob
                 elif u < p_hot + 0.15:
                     kind = 1
                     v = rng.random()
@@ -169,10 +182,11 @@ def main():
     ap.add_argument("--out", default="cache/synth_site/train.npz")
     ap.add_argument("--preview", type=int, default=6, help="另存幾張合成影像預覽")
     ap.add_argument("--v2", action="store_true", help="第二版合成（§15.99）")
+    ap.add_argument("--v3", action="store_true", help="加入沿邊拉長的大亮斑（§15.101）")
     ap.add_argument("--exclude", default="", help="不放進模組庫的群組，逗號分隔（嚴格驗證：排除有熱點的 G01～G04）")
     a = ap.parse_args()
-    global V2
-    V2 = a.v2
+    global V2, V3
+    V2, V3 = a.v2, a.v3
     rng = np.random.default_rng(a.seed)
     bank = load_bank(seed=a.seed, exclude=tuple(g for g in a.exclude.split(",") if g))
     print("模組庫：", {g: len(v) for g, v in bank.items()}, flush=True)
