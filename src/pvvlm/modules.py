@@ -162,7 +162,7 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
 
     panels：{key: panel 模型 `build()` 的物件}；cracks：{key: 裂痕模型 `build()` 的物件}；
     sources：[{key: [熱點物件]}, ...]；gray_of(key) → 灰階影像；converted：假色 IR 的檔名集合。
-    classifier：`{"type": "contrast"|"dots"|"meanz", "thr": t 或 "topk": k, "only": "false_color"?, "combine": "replace"|"and"|"or"}`；
+    classifier：`{"type": "contrast"|"dots"|"meanz", "thr": t 或 "topk": k, "only": "false_color"|"gray"?, "combine": "replace"|"and"|"or"}`；
         meanz＝模組平均亮度的同圖穩健 z 分數（docs/10 §五 A2 探針）；tmpl＝去樣板殘差（`template_scores`，docs/11 §2.1）；tmpl_floor＝同圖保底（不足 k 片的影像補去樣板排名最高者，§15.97）；site＝場地分類器機率（`sitecls.site_scores`，§15.97）；
         contrast＝正規化灰階上的 (p99 − 平均) ÷ 同圖中位，dots＝原始影像（rgb_of(key)）上的點狀亮點分數
         （`hotdot.module_scores`，§15.56、§15.69；`shrink` 內縮比例，預設 .12，.2 時貼邊亮點不算——接線盒／反光，§15.79）；也可給清單，依序套用（每一個都以前一個的結果為偵測結果）
@@ -216,7 +216,8 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
             label[j] = kind
         for clf in (classifier if isinstance(classifier, list) else [classifier] if classifier else []):
             if ("/IR/" not in k or clf.get("type") not in ("contrast", "dots", "meanz", "tmpl", "tmpl_floor", "site")
-                    or (clf.get("only") == "false_color" and os.path.basename(k) not in converted)):
+                    or (clf.get("only") == "false_color" and os.path.basename(k) not in converted)
+                    or (clf.get("only") == "gray" and os.path.basename(k) in converted)):
                 continue
             if clf["type"] == "contrast":
                 scores = contrast_scores(gray(), mods)
