@@ -329,6 +329,14 @@ def main():
                     o["label"] = "solar_panel"
                     o.pop("reason", None)
             assign_reasons(sub, pair_of)
+        if rc.get("refine_corner_min_side"):
+            from pvvlm.corners import refine_corners
+
+            for k, objects in sub.items():
+                gray = cv2.imread(os.path.join(a.test_dir, k.split("test/", 1)[1]), cv2.IMREAD_GRAYSCALE)
+                for obj in objects:
+                    if obj["label"] in ("solar_panel", "crack"):
+                        obj["points"] = refine_corners(gray, obj["points"], rc["refine_corner_min_side"])
         desc = f"配方 {a.recipe}"
     # 5. 寫檔、官方檢查、登記
     out = a.out or os.path.join("submissions", f"_pending_pipeline_{os.getpid()}.json")
