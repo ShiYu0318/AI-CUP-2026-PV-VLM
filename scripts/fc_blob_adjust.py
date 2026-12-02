@@ -15,29 +15,9 @@ import sys
 from collections import Counter
 
 import cv2
-import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from pvvlm.modules import rectify_module  # noqa: E402
-
-YY, XX = np.mgrid[-9:10, -9:10]
-RING = (np.hypot(YY, XX) >= 4) & (np.hypot(YY, XX) <= 8)
-
-
-def blob_scores(lum, polys, margin=5):
-    S = np.stack([rectify_module(lum.astype(np.float32), p) for p in polys])
-    Z = S - np.median(S.reshape(len(S), -1), 1)[:, None, None]
-    T = np.median(Z, 0) if len(S) >= 4 else np.zeros_like(Z[0])
-    scale = 1.4826 * np.median(np.abs(Z)) + 1.0
-    out = []
-    for z in Z:
-        r = cv2.GaussianBlur(z - T, (0, 0), 1.0)
-        inner = r[margin:-margin, margin:-margin]
-        y, x = np.unravel_index(inner.argmax(), inner.shape)
-        y, x = y + margin, x + margin
-        win = np.pad(r, 9, mode="edge")[y:y + 19, x:x + 19]
-        out.append(float((r[y, x] - np.median(win[RING])) / scale))
-    return np.asarray(out)
+from pvvlm.hotdot import blob_scores  # noqa: E402
 
 
 def main():

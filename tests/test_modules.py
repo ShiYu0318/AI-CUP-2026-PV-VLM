@@ -197,3 +197,17 @@ def test_tmpl_floor_tops_up_images_with_few_hotspots():
                           converted={"x.jpg"}, rgb_of=lambda k: img)
     labs = [o["label"] for o in sub[key]]
     assert labs.count("hotspot") == 2 and labs[5] == "hotspot" and labs[9] == "hotspot"
+
+
+def test_dense_array_rescue_requires_site_and_blob_evidence(monkeypatch):
+    panels = {IR: [{"label": "solar_panel", "points": m} for m in MODS]}
+    original = [{IR: [{"label": "hotspot", "points": MODS[0]}]}]
+    image = np.repeat(gray_with_hot(2)[..., None], 3, axis=2)
+    monkeypatch.setattr("pvvlm.sitecls.site_scores", lambda *a, **kw: np.array([0., 0.9, 0.2, 0.1]))
+    monkeypatch.setattr("pvvlm.hotdot.blob_scores", lambda *a: np.array([0., 1., 2., 3.]))
+    rule = dict(type="site", weights="test", thr=0.2, min_blob=2, min_modules=4, combine="or")
+    for minimum, expected in ((4, ["hotspot", "solar_panel", "hotspot", "solar_panel"]),
+                              (5, ["hotspot", "solar_panel", "solar_panel", "solar_panel"])):
+        sub, _ = module_first(panels, {}, original, [IR], lambda k: gray_with_hot(2),
+                              rgb_of=lambda k: image, classifier=dict(rule, min_modules=minimum))
+        assert labels(sub, IR) == expected

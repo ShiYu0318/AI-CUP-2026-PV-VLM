@@ -50,3 +50,29 @@ def module_scores(img_bgr, polys, shrink=0.12):
             if v > sc[i] and cv2.pointPolygonTest(q, (float(x), float(y)), False) >= 0:
                 sc[i] = v
     return sc
+
+
+YY, XX = np.mgrid[-9:10, -9:10]
+RING = (np.hypot(YY, XX) >= 4) & (np.hypot(YY, XX) <= 8)
+
+
+def blob_scores(lum, polys, margin=5):
+    from .modules import rectify_module
+    import cv2
+
+    if not len(polys):
+        return np.empty(0)
+    lum = lum.astype(np.float32, copy=False)
+    S = np.stack([rectify_module(lum, p) for p in polys])
+    Z = S - np.median(S.reshape(len(S), -1), 1)[:, None, None]
+    T = np.median(Z, 0) if len(S) >= 4 else np.zeros_like(Z[0])
+    scale = 1.4826 * np.median(np.abs(Z)) + 1.0
+    out = []
+    for z in Z:
+        r = cv2.GaussianBlur(z - T, (0, 0), 1.0)
+        inner = r[margin:-margin, margin:-margin]
+        y, x = np.unravel_index(inner.argmax(), inner.shape)
+        y, x = y + margin, x + margin
+        win = np.pad(r, 9, mode="edge")[y:y + 19, x:x + 19]
+        out.append(float((r[y, x] - np.median(win[RING])) / scale))
+    return np.asarray(out)

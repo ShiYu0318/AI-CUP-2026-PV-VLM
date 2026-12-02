@@ -159,7 +159,7 @@ def add_gradient(img, poly, rng):
     return np.clip(img.astype(np.float32) + (amp * blob * mask)[..., None], 0, 255).astype(np.uint8)
 
 
-def palette_bt601(img, rng):
+def palette_bt601(img, rng, *, return_color=False):
     """與 `palette_testlike` 相同的假色模擬，但轉回灰階改用官方 baseline 的 BT.601 亮度公式（§15.71）。
 
     S073 起測試集假色 IR 用 BT.601 轉灰階（S062、S073 驗證比色盤反查好），訓練影像的模擬要走同一條路。
@@ -178,7 +178,10 @@ def palette_bt601(img, rng):
     bgr = lut[g2][..., ::-1].astype(np.uint8)
     bgr[~fg] = 0
     ok, enc = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(85, 96))])
-    bgr = cv2.imdecode(enc, cv2.IMREAD_COLOR).astype(np.float32)
+    bgr = cv2.imdecode(enc, cv2.IMREAD_COLOR)
+    if return_color:
+        return bgr
+    bgr = bgr.astype(np.float32)
     gray = np.clip(0.114 * bgr[..., 0] + 0.587 * bgr[..., 1] + 0.299 * bgr[..., 2], 0, 255).astype(np.uint8)
     gray[~fg] = 0
     return np.repeat(gray[..., None], 3, 2)
