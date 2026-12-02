@@ -25,6 +25,7 @@ def main():
     ap.add_argument("--base", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--drop-low", type=int, default=0)
+    ap.add_argument("--drop-high", type=int, default=0, help="已選熱點中突出度最高的 N 片退回（§15.124 的反向探針）")
     ap.add_argument("--add-thr", type=float, default=None)
     ap.add_argument("--lum-dir", default="data/test_set_lum")
     a = ap.parse_args()
@@ -42,7 +43,7 @@ def main():
                           for o in objs if o["label"] == "hotspot" and o.get("reason")).most_common(1)[0][0]
 
     sel = sorted((r for r in rows if sub[r[1]][r[2]]["label"] == "hotspot"), key=lambda r: r[0])
-    dropped = sel[:a.drop_low]
+    dropped = sel[:a.drop_low] + (sel[-a.drop_high:] if a.drop_high else [])
     added = [r for r in rows if sub[r[1]][r[2]]["label"] == "solar_panel"
              and a.add_thr is not None and r[0] >= a.add_thr]
     for _, k, j in dropped:
@@ -51,7 +52,7 @@ def main():
         rs = Counter(o["reason"] for o in sub[k] if o["label"] == "hotspot" and o.get("reason")).most_common(1)
         sub[k][j] = {"label": "hotspot", "points": sub[k][j]["points"], "reason": rs[0][0] if rs else glob_reason}
     json.dump(sub, open(a.out, "w", encoding="utf-8"), ensure_ascii=False)
-    print(f"假色模組 {len(rows)}；退回 {len(dropped)}（突出度 ≤ {dropped[-1][0]:.2f}）" if dropped else f"假色模組 {len(rows)}；退回 0",
+    print(f"假色模組 {len(rows)}；退回 {len(dropped)}" + (f"（突出度 {min(d[0] for d in dropped):.2f}～{max(d[0] for d in dropped):.2f}）" if dropped else ""),
           f"；加判 {len(added)}")
 
 
