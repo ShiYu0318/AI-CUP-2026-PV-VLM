@@ -332,10 +332,11 @@ def main():
         if rc.get("refine_corner_min_side"):
             from pvvlm.corners import refine_corners
 
+            labels = rc.get("refine_corner_labels", ("solar_panel", "crack"))
             for k, objects in sub.items():
                 gray = cv2.imread(os.path.join(a.test_dir, k.split("test/", 1)[1]), cv2.IMREAD_GRAYSCALE)
                 for obj in objects:
-                    if obj["label"] in ("solar_panel", "crack"):
+                    if obj["label"] in labels:
                         obj["points"] = refine_corners(gray, obj["points"], rc["refine_corner_min_side"])
         desc = f"配方 {a.recipe}"
     # 5. 寫檔、官方檢查、登記
