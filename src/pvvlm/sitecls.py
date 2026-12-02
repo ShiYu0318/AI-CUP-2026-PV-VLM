@@ -103,3 +103,27 @@ def site_scores(img, polys, weights, device="cpu", tta=False):
     views = (x, x.flip(3), x.flip(2), x.flip(2).flip(3)) if tta else (x,)
     with torch.no_grad():
         return np.mean([torch.sigmoid(m(v)).cpu().numpy() for v in views], 0).astype(float)
+
+
+def inset_scores(image, polys, weights, scale):
+    """Score the interior crop while retaining the same within-image peer context."""
+    if not 0 < scale < 1:
+        raise ValueError("inset scale must be in (0, 1)")
+    inset = []
+    for poly in polys:
+        points = np.asarray(poly, dtype=np.float32)
+        center = points.mean(axis=0)
+        inset.append(center + scale * (points - center))
+    return site_scores(image, inset, weights)
+
+
+def site_rule_scores(image, polys, rule):
+    weights = rule["weights"]
+    models = weights if isinstance(weights, list) else [weights]
+    views = [site_scores(image, polys, w, tta=rule.get("tta", False)) for w in models]
+    scores = np.min(views, axis=0) if rule.get("require_all") else np.mean(views, axis=0)
+    if "inset" in rule:
+        scale, threshold = rule["inset"]["scale"], rule["inset"]["min_score"]
+        for model in models:
+            scores[inset_scores(image, polys, model, scale) < threshold] = -np.inf
+    return scores
