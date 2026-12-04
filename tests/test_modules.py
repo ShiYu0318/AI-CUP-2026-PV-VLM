@@ -197,3 +197,39 @@ def test_tmpl_floor_tops_up_images_with_few_hotspots():
                           converted={"x.jpg"}, rgb_of=lambda k: img)
     labs = [o["label"] for o in sub[key]]
     assert labs.count("hotspot") == 2 and labs[5] == "hotspot" and labs[9] == "hotspot"
+
+
+def test_dense_array_rescue_requires_site_and_blob_evidence(monkeypatch):
+    panels = {IR: [{"label": "solar_panel", "points": m} for m in MODS]}
+    original = [{IR: [{"label": "hotspot", "points": MODS[0]}]}]
+    image = np.repeat(gray_with_hot(2)[..., None], 3, axis=2)
+    monkeypatch.setattr("pvvlm.sitecls.site_scores", lambda *a, **kw: np.array([0., 0.9, 0.2, 0.1]))
+    monkeypatch.setattr("pvvlm.hotdot.blob_scores", lambda *a: np.array([0., 1., 2., 3.]))
+    rule = dict(type="site", weights="test", thr=0.2, min_blob=2, min_modules=4, combine="or")
+    for minimum, expected in ((4, ["hotspot", "solar_panel", "hotspot", "solar_panel"]),
+                              (5, ["hotspot", "solar_panel", "solar_panel", "solar_panel"])):
+        sub, _ = module_first(panels, {}, original, [IR], lambda k: gray_with_hot(2),
+                              rgb_of=lambda k: image, classifier=dict(rule, min_modules=minimum))
+        assert labels(sub, IR) == expected
+
+
+def test_site_rule_requires_both_models_and_keeps_legacy_average(monkeypatch):
+    from pvvlm.sitecls import site_rule_scores
+
+    predictions = {"a": np.array([0.95, 0.80]), "b": np.array([0.60, 0.75])}
+    monkeypatch.setattr("pvvlm.sitecls.site_scores", lambda img, polys, w, **kw: predictions[w])
+    rule = {"weights": ["a", "b"]}
+    assert np.allclose(site_rule_scores(None, MODS[:2], rule), [0.775, 0.775])
+    assert np.allclose(site_rule_scores(None, MODS[:2], dict(rule, require_all=True)), [0.60, 0.75])
+
+
+def test_inset_check_filters_only_unstable_positive(monkeypatch):
+    from pvvlm.sitecls import site_rule_scores
+
+    def score(img, polygons, weights, **kwargs):
+        return np.array([0.9, 0.8]) if np.array_equal(polygons[0], MODS[0]) else np.array([0.19, 0.2])
+
+    monkeypatch.setattr("pvvlm.sitecls.site_scores", score)
+    result = site_rule_scores(None, MODS[:2], {"weights": "test", "inset": {"scale": 0.9, "min_score": 0.2}})
+    assert np.isneginf(result[0])
+    assert result[1] == 0.8

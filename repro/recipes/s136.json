@@ -1,0 +1,117 @@
+{
+ "_說明": "S135 密集假色熱點雙重判別，加上 S134 的大面板與裂痕角點微調。",
+ "mode": "module_first",
+ "panel": {
+  "weights": "cache/weights/kg_yolo_all.pt",
+  "sha256": "9b54021b72d2",
+  "imgsz": 1024,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5,
+  "shape": "linefit",
+  "crack_shape": "quad",
+  "blend": {
+   "EO": 0.75,
+   "IR_gray": 0.75,
+   "IR_false_color": 1.0
+  },
+  "crack_weights": {
+   "weights": "cache/weights/all_3cls_s1024_final.pt",
+   "sha256": "133d1e65c86e",
+   "imgsz": 1024
+  },
+  "ensemble": {
+   "weights": "cache/weights/all_3cls_s1024_final.pt",
+   "sha256": "133d1e65c86e",
+   "imgsz": 1024,
+   "alpha": 0.5
+  }
+ },
+ "crack": {
+  "weights": "cache/weights/fold0_3cls_n768_best.pt",
+  "sha256": "02bc8d8f089b",
+  "imgsz": 768,
+  "panel_conf": 0.5,
+  "anom_conf": 0.25,
+  "max_crack_scale": 2.5,
+  "nms": 0.5
+ },
+ "hotspot": [
+  {
+   "type": "dino",
+   "module_weights": "cache/weights/fold0_n768_ep1.pt",
+   "sha256": "24cafe588cfb",
+   "variant": "yolo_dinoctx_L3",
+   "module_conf": 0.5
+  },
+  {
+   "type": "yolo",
+   "weights": "cache/weights/fold0_3cls_syn2_best.pt",
+   "sha256": "7b2fcb4bc3ea",
+   "imgsz": 768,
+   "conf": 0.7
+  }
+ ],
+ "hotspot_classifier": [
+  {
+   "type": "contrast",
+   "thr": 1.8,
+   "only": "false_color",
+   "combine": "or"
+  },
+  {
+   "type": "dots",
+   "thr": 20,
+   "only": "false_color",
+   "combine": "and"
+  },
+  {
+   "type": "tmpl",
+   "thr": 80,
+   "only": "false_color",
+   "combine": "and"
+  },
+  {
+   "type": "site",
+   "weights": "cache/weights/site_cls_v1.pt",
+   "sha256": "139d735278ec",
+   "only": "false_color",
+   "thr": 0.7,
+   "combine": "or"
+  },
+  {
+   "type": "site",
+   "weights": "cache/weights/site_cls_v7.pt",
+   "sha256": "4f85f3c02c5d",
+   "tta": true,
+   "only": "false_color",
+   "thr": 0.8,
+   "combine": "or"
+  },
+  {
+   "type": "site",
+   "weights": "cache/weights/site_cls_v1.pt",
+   "sha256": "139d735278ec",
+   "only": "false_color",
+   "thr": 0.2,
+   "combine": "or",
+   "min_modules": 40,
+   "min_blob": 2
+  }
+ ],
+ "norm_dir": "data/test_set_lum",
+ "norm_method": "bt601",
+ "module_fill": {
+  "min_frac": 0.5,
+  "edge_frac": 0.2
+ },
+ "crack_cls": {
+  "weights": "cache/weights/kg_cls_crack_dinov2b.pt",
+  "sha256": "ca7d84bf5255",
+  "backbone": "facebook/dinov2-base",
+  "thr": 0.9,
+  "max_modules": 40
+ },
+ "refine_corner_min_side": 100
+}

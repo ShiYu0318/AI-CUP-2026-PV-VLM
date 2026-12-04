@@ -219,6 +219,8 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
                     or (clf.get("only") == "false_color" and os.path.basename(k) not in converted)
                     or (clf.get("only") == "gray" and os.path.basename(k) in converted)):
                 continue
+            if len(mods) < clf.get("min_modules", 0):
+                continue
             if clf["type"] == "contrast":
                 scores = contrast_scores(gray(), mods)
             elif clf["type"] == "meanz":
@@ -226,10 +228,15 @@ def module_first(panels, cracks, sources, keys, gray_of, min_cover=0.5, dedup=0.
             elif clf["type"] in ("tmpl", "tmpl_floor"):
                 scores = template_scores(rgb_of(k), mods)
             elif clf["type"] == "site":  # 場地分類器（合成資料訓練，§15.97）
-                from .sitecls import site_scores
+                from .sitecls import site_rule_scores
 
-                ws = clf["weights"] if isinstance(clf["weights"], list) else [clf["weights"]]  # 多個權重 → 平均（§15.105）
-                scores = np.mean([site_scores(rgb_of(k), mods, w, tta=clf.get("tta", False)) for w in ws], 0)
+                scores = site_rule_scores(rgb_of(k), mods, clf)
+                if "min_blob" in clf:
+                    import cv2
+                    from .hotdot import blob_scores
+
+                    lum = cv2.cvtColor(rgb_of(k), cv2.COLOR_BGR2GRAY)
+                    scores[blob_scores(lum, mods) < clf["min_blob"]] = -np.inf
             else:
                 from .hotdot import module_scores
 
