@@ -111,4 +111,4 @@ auto_augment: randaugment
 erasing: 0.4
 cfg: null
 tracker: tracktrack.yaml
-save_dir: /Users/shiyu./Code/AI/AI-CUP-2026-PV-VLM/runs/segment/cache/yolo_runs/fold0_n768
+save_dir: runs/segment/cache/yolo_runs/fold0_n768

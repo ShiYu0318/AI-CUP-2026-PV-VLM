@@ -12,7 +12,7 @@ save_period: -1
 cache: false
 device: mps
 workers: 4
-project: /Users/shiyu./Code/AI/AI-CUP-2026-PV-VLM/cache/yolo_runs
+project: cache/yolo_runs
 name: fold0_3cls_n768
 exist_ok: true
 pretrained: true
@@ -111,4 +111,4 @@ auto_augment: randaugment
 erasing: 0.4
 cfg: null
 tracker: tracktrack.yaml
-save_dir: /Users/shiyu./Code/AI/AI-CUP-2026-PV-VLM/cache/yolo_runs/fold0_3cls_n768
+save_dir: cache/yolo_runs/fold0_3cls_n768

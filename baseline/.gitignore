@@ -1,6 +1,0 @@
-/outputs/
-/.venv/
-/data/*
-!/data/README.md
-__pycache__/
-*.cache

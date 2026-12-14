@@ -5,16 +5,30 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pvvlm"
 version = "0.1.0"
-description = "AI CUP 2026 秋季賽－太陽能板瑕疵檢測與根因分析"
+description = "AI CUP 2026 太陽能板瑕疵檢測與根因分析（EO／IR 空拍影像）"
+license = "MIT"
+readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["numpy"]
+dependencies = [
+    "numpy>=1.24",
+    "opencv-python>=4.8",
+    "shapely>=2.0",
+    "scipy>=1.10",
+    "scikit-learn>=1.3",
+]
 
 [project.optional-dependencies]
-torch = ["torch", "torchvision", "transformers", "pillow"]
-dev = ["pytest"]
+torch = ["torch>=2.0", "torchvision", "transformers>=4.40", "pillow"]
+yolo = ["ultralytics>=8.3"]
+dev = ["pytest>=7.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+pvvlm = ["*.npz"]          # 假色色盤反查表（pvvlm.palette）
+
 [tool.pytest.ini_options]
+pythonpath = ["src"]
 testpaths = ["tests"]
+addopts = "-q"

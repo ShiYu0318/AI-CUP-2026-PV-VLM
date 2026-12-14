@@ -64,8 +64,8 @@ YOLO 權重放在 `cache/weights/`（不在 repo），配方記有每個權重 s
 
 每份提交產生時的 commit 記在 `docs/submissions.csv` 的 `git_commit` 欄（工作區是否乾淨記在 `git_dirty`）；`git checkout <該 commit>` 即可。
 
-⚠️ 作者改名（2026-09-29）改寫過一次全部 commit 雜湊。`docs/RESULTS.md` 若引用了
-舊雜湊，到 `commit_map.tsv` 查對應的新雜湊（內容不變，tree 雜湊相同）。
+⚠️ 2026-09-29 作者名稱改寫過一次全部 commit 雜湊；`docs/RESULTS.md` 與 `docs/submissions.csv` 裡早於這天的雜湊在目前的歷史中查不到，
+請改用同一天、同一個 commit 訊息對應的 commit（內容不變）。
 
 ## 四、重跑交叉驗證分數
 
@@ -102,8 +102,7 @@ kit 發布前的舊評估（`scripts/evaluate.py`、自行重建的評分 `scori
 | `archive/` | 早期的實驗總表與影像清單，只為追溯 | — |
 
 
-`docs/`（實驗帳本、提交紀錄）與 `cache/`（gate 狀態、各變體的評測結果）
-依 README 的政策只留在本機，**不另外備份**（2026-10-07 決定）。
+`cache/`（gate 狀態、各變體的評測結果、權重）只留在本機。實驗帳本與提交紀錄已在比賽結束後公開於 `docs/`。
 
 ## 官方 evaluation kit 與資料集補充檔（2026-10-12 發布）
 

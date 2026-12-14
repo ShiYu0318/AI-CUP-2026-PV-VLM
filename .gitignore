@@ -1,24 +1,13 @@
-# 本機資料與產物（README「不在 repo 裡的東西」）
 /data/
-/docs/
 /cache/
 /runs/
 /submissions/
-
-# Ultralytics 只給檔名時會把預訓練權重下載到目前資料夾；權重一律放 cache/weights/
+/notes/
+/baseline/
 /*.pt
-
-# 虛擬環境
 .venv-repro/
 .venv-yolo/
 .venv-baseline/
-
-# 官方 Baseline：原始碼與說明進 git，權重與訓練圖檔不進
-/baseline/weights/
-/baseline/**/*.pt
-/baseline/prb/runs/**/*.png
-/baseline/prb/runs/**/*.jpg
-
 .DS_Store
 __pycache__/
 *.pyc

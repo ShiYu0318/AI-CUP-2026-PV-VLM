@@ -12,7 +12,7 @@ save_period: 5
 cache: false
 device: mps
 workers: 4
-project: /Users/shiyu./Code/AI/AI-CUP-2026-PV-VLM/cache/yolo_runs
+project: cache/yolo_runs
 name: all_3cls_s1024
 exist_ok: true
 pretrained: true
@@ -111,4 +111,4 @@ auto_augment: randaugment
 erasing: 0.4
 cfg: null
 tracker: tracktrack.yaml
-save_dir: /Users/shiyu./Code/AI/AI-CUP-2026-PV-VLM/cache/yolo_runs/all_3cls_s1024
+save_dir: cache/yolo_runs/all_3cls_s1024
