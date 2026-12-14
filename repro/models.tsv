@@ -8,3 +8,11 @@ cache/weights/all_3cls_n768_last.pt	sha256:881b040b44a99183	# 三類 YOLO26n-seg
 cache/weights/fold0_n768_ep7.pt	sha256:d7168567e6a1f657	# 類別無關 YOLO26n-seg，fold0 的 epoch7（train_args/fold0_n768.yaml）；三類模型的起點
 cache/weights/all_3cls_pal2.pt	sha256:8a66ff008826fed5	# 三類、全資料＋色盤來回增強（synth_anomaly.py --palette-only --testlike）；fold0_n768_ep7 起 12 epoch（train_args/all_3cls_pal2.yaml）；S043 的 panel
 cache/weights/yolo26s-cls.pt	sha256:816790029d5df3fe	# Ultralytics v8.4.0 release 的 ImageNet 預訓練分類權重；兩階段管線的模組分類器起點（scripts/module_cls.py）
+facebook/dinov2-base	(HuggingFace，transformers 依名稱下載)	# 第二階段裂痕分類器的骨幹（src/pvvlm/crackcls.py）
+cache/weights/all_3cls_s1024_final.pt	sha256:133d1e65c86eb357	# 三類 YOLO26s-seg、1024、全資料；S094 起提供裂痕模組的四邊形，S125 起與 YOLO26x 角點平均（α .5）
+cache/weights/kg_yolo_all.pt	sha256:9b54021b72d2cf71	# YOLO26x-seg、1024、全資料 100 epoch（kaggle/pv_train.ipynb，2×T4）；S093 起的 panel 主模型
+cache/weights/kg_cls_crack_dinov2b.pt	sha256:ca7d84bf5255c598	# DINOv2-Base 全微調的 EO 模組裂痕分類器（kaggle/pv_train.ipynb 的 cls_crack）；S103 起 ≥ .9 加判
+cache/weights/site_cls_v1.pt	sha256:139d735278ec5a88	# 場地分類器 v1：只用合成假色場地資料（scripts/synth_site.py、site_cls.py；RESULTS.md §15.97）；S098 起 ≥ .7 加判
+cache/weights/site_cls_v4.pt	sha256:761865c8d2014ed9	# 場地分類器 v4（寬度 48；RESULTS.md §15.103）；S139 與 v6 同時 ≥ .75 才加判
+cache/weights/site_cls_v6.pt	sha256:d5d2aa5df3e751bb	# 場地分類器 v6（加入大片飽和區塊；RESULTS.md §15.110）
+cache/weights/site_cls_v7.pt	sha256:4f85f3c02c5d6d6d	# 場地分類器 v7（貼入訓練熱點殘差形狀，翻轉 TTA；RESULTS.md §15.111）；S118 起 ≥ .8 加判
